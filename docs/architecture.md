@@ -31,7 +31,8 @@ flowchart TD
 | [frontend](../src/frontend.js) | 读取 SB3，每个入口调用 TurboWarp 的 IRGenerator | 脚本体统一来自 TW IR。失败也保留诊断，不走另一套积木翻译器 |
 | [compiler](../src/compiler.js) | prepare 持有 IR 和资产，emit 按配置生成文件 | 多个候选共享同一份 IR，诊断独立，输出写入新目录 |
 | [ir](../src/ir.js)、[analysis](../src/analysis.js)、[ir-effects](../src/ir-effects.js) | 统一遍历、调用点类型、跨过程读写与未建模副作用 | 稳定 IR site ID；未知副作用不可作为闭包安全证明 |
-| [profiles](../src/profiles.js) | 枚举独立开关 | 关闭优化仍然使用相同的前端与语义 |
+| [profiles](../src/profiles.js)、[entry-profiles](../src/entry-profiles.js) | 枚举全局开关并接收源绑定的入口局部选项 | 被调用过程的 ABI 配置统一作用于所有调用点 |
+| [control-flow](../src/control-flow.js) | 结构化语句级局部控制流 | 不推断跨线程调度、reporter 语义或完整行为覆盖 |
 | [source-map](../src/source-map.js) | 生成代码到稳定 IR site 的双向定位 | 绑定输入与输出哈希，避免把编辑后的文件误当作原生成代码 |
 | [backend](../src/backend.js) 和 [runtime](../runtime) | 生成结构化 GDScript，承载无法直接表达的 Scratch 行为 | 只有验证构建插入过程探针 |
 | [record](../src/lab/record.js) 和 [godot](../src/lab/godot.js) | 分别执行 TurboWarp 和 Godot，输出同种观察记录 | 参考执行独立于候选代码，按程序让出执行权的位置对齐 |

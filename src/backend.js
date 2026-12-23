@@ -4,6 +4,7 @@ const {specs:functionSpecs,foldDegrees}=require('./native-functions');
 const {ops:operatorSymbols,names:operatorNames,operatorSites,reviewId,operationDescription}=require('./operators');
 const { wrapLines, namespaceMath } = require('./readability');
 const { createSourceMap } = require('./source-map');
+const { localEntryId } = require('./entry-profiles');
 const quote = JSON.stringify;
 function literal(value) {
   if (Array.isArray(value)) return '[' + value.map(literal).join(', ') + ']';
@@ -57,7 +58,7 @@ function bindings(target, aliases) {
   return new Map(target.vars.map((v) => [v.id, aliases?.variables.get(v.id) || name(v.type === 'list' ? 'list_' : 'v_', v.name)]));
 }
 
-function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map(), scheduled = false, readability = {}, metadata = {}, types = null, aliases = null, operators = {mode:'off',proven:new Set()}, broadcasts = null, inputs = null) {
+function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map(), scheduled = false, readability = {}, metadata = {}, types = null, aliases = null, operators = {mode:'off',proven:new Set()}, broadcasts = null, inputs = null, entrySettings = new Map()) {
   const lines = ['extends "res://actor.gd"', ''];
   const name = symbols();
   const operatorMap=operators.enabled?operatorSites(t):null;
@@ -77,10 +78,15 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     keyHats = [],
     clickHats = [],
     broadcastHats = [], cloneHats = [], backdropHats = [], edgeHats = [];
-  const signatures = profile.numericParameters ? numericParameters(t) : new Map();
-  const numericUse = readability.numericArguments && !probe ? numericArgumentUse(t) : new Map();
+  const entryOption = (kind,entry,key) => entrySettings.get(localEntryId(kind,entry))?.settings[key] ??
+    (Object.hasOwn(profile,key)?profile[key]:readability[key]);
+  const signatures = numericParameters(t);
+  for(const variant of signatures.keys())if(!entryOption('procedure',variant,'numericParameters'))signatures.delete(variant);
+  const numericUse = !probe ? numericArgumentUse(t) : new Map();
+  for(const variant of numericUse.keys())if(!entryOption('procedure',variant,'numericArguments'))numericUse.delete(variant);
   const numericArg = (variant,i) => signatures.get(variant)?.[i] || numericUse.get(variant)?.[i];
   let params, current, owner;
+  const bodyOption = key => entryOption(owner?.variant?'procedure':'event',owner?.variant || owner?.id,key);
   function error(opcode, reason = 'Unsupported TurboWarp IR') {
     errors.push({ target: t.name, block: current, opcode, reason });
     return 'null';
@@ -217,7 +223,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           switch(op){
             case 'op.round': return `roundf(${x})`;
             case 'op.sin':case 'op.cos':case 'op.tan': {
-              const folded=readability.foldDegrees?foldDegrees(a.value):null;
+              const folded=bodyOption('foldDegrees')?foldDegrees(a.value):null;
               if(folded!==null&&readability.sourceMap&&exprEmit)exprEmit('# foldDegrees: constant mathematical angle; equivalent radians, not sprite heading.');
               return `${spec.name}(${folded??`deg_to_rad(${x})`})`;
             }
@@ -246,7 +252,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       const helper={'op.add':'scratch_add','op.subtract':'scratch_subtract','op.multiply':'scratch_multiply','op.divide':'scratch_divide'}[op];
       // Fold the explicit numeric coercions into a named operation. Keep
       // plain infix math when the IR has already proved numeric operands.
-      if(readability.arithmeticHelpers && helper && !containsReporter(node)) {
+      if(bodyOption('arithmeticHelpers') && helper && !containsReporter(node)) {
         const cast=x=>x.opcode==='cast.toNumber';
         const safe=x=>cast(x)||(x.type && (x.type&~InputType.NUMBER)===0);
         if((cast(a.left)||cast(a.right)) && safe(a.left) && safe(a.right)) {
@@ -260,8 +266,8 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     if (Object.hasOwn(cmp, op)) {
       const numeric=x=>(x.opcode==='constant'&&typeof x.inputs.value==='number'&&!Number.isNaN(x.inputs.value)) ||
          (x.opcode==='var.get'&&types?.stable(t,x.inputs.variable));
-      if(readability.collapseCasts&&numeric(a.left)&&numeric(a.right))return `(${expr(a.left)} ${cmp[op]} ${expr(a.right)})`;
-      if(readability.arithmeticHelpers)return `scratch_${({ 'op.less':'less','op.greater':'greater','op.equals':'equal'})[op]}(${expr(a.left)}, ${expr(a.right)})`;
+      if(bodyOption('collapseCasts')&&numeric(a.left)&&numeric(a.right))return `(${expr(a.left)} ${cmp[op]} ${expr(a.right)})`;
+      if(bodyOption('arithmeticHelpers'))return `scratch_${({ 'op.less':'less','op.greater':'greater','op.equals':'equal'})[op]}(${expr(a.left)}, ${expr(a.right)})`;
       return `compare(${expr(a.left)}, ${expr(a.right)}) ${cmp[op]} 0`;
     }
     const fn = {
@@ -286,7 +292,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       case 'control.counter': return 'float(clock.counter)';
       case 'sensing.answer': return 'clock.answer';
       case 'cast.toNumber':
-        if(readability.collapseCasts) {
+        if(bodyOption('collapseCasts')) {
           const target=a.target;
           // NUMBER (not NUMBER_OR_NAN) guarantees the conversion is identity.
           if(target.opcode==='constant' && typeof target.inputs.value==='number' && !Number.isNaN(target.inputs.value))return expr(target);
@@ -305,10 +311,10 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       case 'cast.toBoolean':
         return `truth(${expr(a.target)})`;
       case 'op.sin':
-        if (readability.mathHelpers) return `scratch_sin(${expr(a.value)})`;
+        if (bodyOption('mathHelpers')) return `scratch_sin(${expr(a.value)})`;
         return `scratch_round(sin(PI * ${expr(a.value)} / 180.0) * 1.0e10) / 1.0e10`;
       case 'op.cos':
-        if (readability.mathHelpers) return `scratch_cos(${expr(a.value)})`;
+        if (bodyOption('mathHelpers')) return `scratch_cos(${expr(a.value)})`;
         return `scratch_round(cos(PI * ${expr(a.value)} / 180.0) * 1.0e10) / 1.0e10`;
       case 'op.tan':
         return `scratch_tan(${expr(a.value)})`;
@@ -441,7 +447,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         case 'control.while': {
           if (b.opcode === 'control.repeat') {
             const n = a.times;
-            const direct = profile.literalRepeat && n.opcode === 'constant' &&
+            const direct = bodyOption('literalRepeat') && n.opcode === 'constant' &&
               (n.type & ~InputType.NUMBER_WHOLE) === 0 && Number.isSafeInteger(n.inputs.value);
             const count = direct ? String(n.inputs.value) : `int(scratch_round(${expr(n)}))`;
             emit(`for _i${depth} in range(${count}):`);
@@ -496,7 +502,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
             const condition=expr(a.condition);
             exprEmit(`if ${condition}: break`);
             exprEmit=emit;
-          } else if(readability.collapseCasts && a.condition.opcode==='op.not')emit(`while ${expr(a.condition.inputs.operand)}:`);
+          } else if(bodyOption('collapseCasts') && a.condition.opcode==='op.not')emit(`while ${expr(a.condition.inputs.operand)}:`);
           else emit(`while not (${expr(a.condition)}):`);
           emit('    '+yieldCode);
           if (scheduled) emit('    if _ctx.stopped: '+finish());
@@ -574,7 +580,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
             explainReviewed(operatorMap.nodes.get(value));
             const right=value.inputs.right;
             emit(`${ref(a.variable)} ${sign}= ${statementExpr(expr(right.opcode==='cast.toNumber'?right.inputs.target:right))}`);
-          } else if(operators.mode==='off' && readability.collapseCasts && selfRead && types?.stable(t,a.variable)) {
+          } else if(operators.mode==='off' && bodyOption('collapseCasts') && selfRead && types?.stable(t,a.variable)) {
             emit(`${ref(a.variable)} ${sign}= ${statementExpr(expr(value.inputs.right))}`);
           } else {
             const generated=expr(value);
@@ -878,7 +884,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     if (readability.sourceMap) {
       const label=s.variant?s.name:(s.broadcast||s.key||s.backdrop||s.event);
       lines.push('', '# '+(s.variant?'Procedure: ':'Event: ')+quote(label)+(s.warp?' (warp)':''));
-      metadata.functions.push({name:fn,source:s.id,variant:s.variant,event:s.event,line:lines.length+2,contextFree:free.has(s.variant),parameters:s.args});
+      metadata.functions.push({name:fn,source:s.id,variant:s.variant,event:s.event,line:lines.length+2,contextFree:free.has(s.variant),parameters:s.args,settings:entrySettings.get(localEntryId(s.variant?'procedure':'event',s.variant||s.id))?.settings});
     }
     const argName = symbols();
     params = s.args.map((a,i) => aliases?.procedures.get(s.variant)?.args?.[i] || argName('arg_', a));

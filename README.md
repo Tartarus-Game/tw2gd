@@ -27,6 +27,7 @@ node src/cli.js my-project.sb3 build/my-hybrid --csharp-hotspots
 
 - `--ir` 额外写入 `tw-ir.json`，包含脚本、过程变体、类型位掩码、积木 ID 和诊断信息。该文件会包含源项目数据。
 - `--baseline` 关闭常量循环次数简化和数值参数特化，便于与优化版本做对照。
+- `--entry-profile=FILE.json` 通过原 SB3 哈希、目标和入口身份局部配置生成策略；默认输出 `entry-profiles.json` 供人工检查。
 - 未支持的脚本会产生非零退出码。各入口独立尝试生成 IR。存在诊断时，只有指定 `--ir` 才会写出诊断文件，不生成缺少逻辑的可运行工程。
 
 ## 从 SB3 到场景

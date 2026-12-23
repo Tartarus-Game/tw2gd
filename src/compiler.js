@@ -12,6 +12,8 @@ const { broadcastCatalog, signalBus, inputCatalog, inputSettings }=require('./ev
 const { resolveNames } = require('./names');
 const { stateTypes } = require('./analysis');
 const { analyzeEffects } = require('./ir-effects');
+const { entryProfiles } = require('./entry-profiles');
+const { controlFlow } = require('./control-flow');
 const { resolveReadability } = require('./readability');
 const { actor, assetSource, bindings, symbols } = require('./backend');
 
@@ -40,6 +42,7 @@ async function emit(source, options = {}) {
   const files = new Map();
   const targets = ir.targets.slice().sort((a, b) => Number(b.stage) - Number(a.stage));
   const types = stateTypes(targets);
+  const perEntry = entryProfiles(targets,source.sourceHash,profile,readability,options.entryProfile);
   const reserved = new Set([...((await fs.readFile(path.join(__dirname,'../runtime/actor.gd'),'utf8')).matchAll(/^(?:static )?(?:func|var|const) (\w+)/gm))].map(m=>m[1]));
   const aliases=resolveNames(targets,options.names,reserved);
   const globals = bindings(targets[0],aliases.get(targets[0].name));
@@ -130,6 +133,7 @@ async function emit(source, options = {}) {
       operators,
       broadcasts,
       inputs,
+      perEntry.byTarget.get(t.name),
     );
     if(readability.sourceMap||operators.enabled)sourceMap.actors.push(metadata);
     files.set(stem + '.gd', script);
@@ -154,10 +158,13 @@ async function emit(source, options = {}) {
   }
   if(readability.sourceMap) {
     files.set('source-map.json',JSON.stringify(sourceMap,null,2)+'\n');
+    files.set('entry-profiles.json',JSON.stringify(perEntry.manifest,null,2)+'\n');
+    files.set('control-flow.json',JSON.stringify(controlFlow(targets,source.sourceHash),null,2)+'\n');
     files.set('effects.json',JSON.stringify({format:'tw2gd/effects-1',source:source.sourceHash,
       model:'trace-1 fields; unresolved effects are not replayable',
       targets:targets.map(t=>t.name),entries:analyzeEffects(ir)},null,2)+'\n');
   }
+  if(options.entryProfile && !readability.sourceMap) files.set('entry-profiles.json',JSON.stringify(perEntry.manifest,null,2)+'\n');
   files.set('main.tscn', [...resources, '', ...nodes, ''].join('\n'));
   for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd', 'collision.gd', 's_math.gd', 'costume_library.gd'])
     files.set(file, await fs.readFile(path.join(__dirname, '../runtime', file)));

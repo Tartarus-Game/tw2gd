@@ -39,3 +39,34 @@ node scripts/locate-source.js build/readable actor_arrow.gd 16
 - 2,680 个上游 operator/function site ID 保持一致。
 - Dusttrust case（资产不合并到 main）：14 个角色、44,018 个 IR site，6,744 个实际语句范围、37,274 个祖先范围，0 个未定位；6,053 个既有候选 ID 不变，377 个入口依赖摘要，39 个生成运行时文件逐字节一致。
 - 新测试覆盖换行重映射、嵌套范围、失效哈希、表达式内的调用、常量数据隔离和递归副作用传递。真实图形输出和完整游戏行为不因这些元数据测试而获得新的等价证明。
+
+## 按入口配置和结构化控制流
+
+`entry-profiles.json` 记录每个事件/过程的已请求策略（不是已证明的优化结果），身份为 `[target, kind, owner]`。
+可以用 `--entry-profile=overrides.json` 在不改变其他角色、事件、过程的情况下选择局部策略：
+
+```json
+{
+  "format": "tw2gd/entry-profile-1",
+  "source": "<entry-profiles.json 中的 SB3 SHA-256>",
+  "entries": {
+    "[\"Arrow\",\"event\",\"start\"]": { "literalRepeat": false },
+    "[\"Arrow\",\"procedure\",\"Wadvance %s\"]": {
+      "numericParameters": false,
+      "numericArguments": false,
+      "arithmeticHelpers": false
+    }
+  }
+}
+```
+
+五种过程体选项可以局部配置：`literalRepeat`、`foldDegrees`、`collapseCasts`、`arithmeticHelpers`、`mathHelpers`。
+两种数值签名选项按**被调用过程**配置，所有调用点共享同一签名分析，开启仍需要静态证明。Probe 构建仍保留原始参数观测语义。
+资产、调度、命名、统一格式及全局类型布局不会被某个局部选项隐式改变。拒绝旧 SB3、未知目标和不支持的局部开关。自动搜索尚未使用该接口；当前仍须独立差分验证选择的组合。
+
+`control-flow.json` 输出每个入口的语句级结构化控制流图：分支、循环回边、返回、条件性的克隆删除、等待和事件轮询边界。
+节点 ID 与源码映射一致。图中的 structurallyReachable 只描述已建模局部边，不是死代码删除许可。
+Reporters 的求值顺序、跨过程调用/返回、调度器取消和动态副作用仍需要扩大验证模型；未建模边界在 unresolved 中列明。
+
+默认策略未改变时，上游与 Dusttrust 115 份静态对照的 113 份成功生成工程运行时文件均和前一版逐字节相同。
+混合局部配置由真实 Godot 回放验证；控制流测试比较源码 site ID、分支/回边、提前返回与克隆条件出口。
