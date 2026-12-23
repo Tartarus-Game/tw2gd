@@ -38,7 +38,9 @@ function actor(t, locals, globals, errors, profile, probe = false) {
   const lines = ['extends "res://actor.gd"', ''];
   const name = symbols();
   const procs = new Map(t.procedures.map((p) => [p.variant, { ...p, fn: name('proc_', p.name) }]));
-  const flags = [];
+  const flags = [],
+    keyHats = [],
+    clickHats = [];
   const signatures = profile.numericParameters ? numericParameters(t) : new Map();
   let params, current, owner;
   function error(opcode, reason = 'Unsupported TurboWarp IR') {
@@ -91,6 +93,8 @@ function actor(t, locals, globals, errors, profile, probe = false) {
         return `text_of(${expr(a.target)})`;
       case 'cast.toBoolean':
         return `truth(${expr(a.target)})`;
+      case 'op.random':
+        return `scratch_random(${expr(a.low)}, ${expr(a.high)}, ${a.useInts}, ${a.useFloats})`;
       case 'op.mod':
         return `fposmod(${expr(a.left)}, ${expr(a.right)})`;
       case 'op.not':
@@ -226,11 +230,71 @@ function actor(t, locals, globals, errors, profile, probe = false) {
         case 'motion.setDirection':
           emit(`turn_to(${expr(a.direction)})`);
           break;
+        case 'motion.ifOnEdgeBounce':
+          emit('bounce_at_edge()');
+          break;
+        case 'looks.goToFront':
+        case 'looks.goToBack':
+          emit(`clock.move_layer(self, ${b.opcode === 'looks.goToFront'})`);
+          break;
+        case 'compat': {
+          // Explicitly lower selected TW compatibility nodes; never execute JS.
+          const inputs = a.inputs;
+          if (a.opcode === 'motion_goto') emit(`go_to_target(${expr(inputs.TO)})`);
+          else if (a.opcode === 'motion_pointtowards')
+            emit(`point_towards(${expr(inputs.TOWARDS)})`);
+          else if (a.opcode === 'sound_play' || a.opcode === 'sound_playuntildone')
+            emit(
+              `${a.opcode === 'sound_playuntildone' ? 'await ' : ''}play_sound(${expr(inputs.SOUND_MENU)}, ${a.opcode === 'sound_playuntildone'})`,
+            );
+          else error(a.opcode, 'Unsupported TW compatibility operation');
+          break;
+        }
         case 'motion.setRotationStyle':
           emit(`style = ${literal(a.style)}`);
           break;
         case 'timer.reset':
           emit('clock.timer_start = clock.frame');
+          break;
+        case 'looks.setEffect':
+        case 'looks.changeEffect':
+          emit(
+            `set_effect(${literal(a.effect)}, ${expr(a.value)}, ${b.opcode === 'looks.changeEffect'})`,
+          );
+          break;
+        case 'looks.clearEffects':
+          emit('clear_effects()');
+          break;
+        case 'pen.clear':
+          emit('pen_clear()');
+          break;
+        case 'pen.down':
+          emit('pen_down()');
+          break;
+        case 'pen.up':
+          emit('pen_up()');
+          break;
+        case 'pen.setSize':
+        case 'pen.changeSize':
+          emit(`pen_size(${expr(a.size)}, ${b.opcode === 'pen.changeSize'})`);
+          break;
+        case 'pen.setColor':
+          emit(`pen_color(${expr(a.color)})`);
+          break;
+        case 'pen.setParam':
+        case 'pen.changeParam':
+          emit(`pen_param(${expr(a.param)}, ${expr(a.value)}, ${b.opcode === 'pen.changeParam'})`);
+          break;
+        case 'pen.legacyChangeHue':
+        case 'pen_setPenHueToNumber':
+          emit(`pen_legacy(${expr(a.hue)}, true, ${b.opcode === 'pen.legacyChangeHue'})`);
+          break;
+        case 'pen.legacyChangeShade':
+        case 'pen.legacySetShade':
+          emit(`pen_legacy(${expr(a.shade)}, false, ${b.opcode === 'pen.legacyChangeShade'})`);
+          break;
+        case 'pen.stamp':
+          emit('pen_stamp()');
           break;
         case 'looks.say':
           emit('say_message(' + expr(a.message) + ')');
@@ -270,8 +334,15 @@ function actor(t, locals, globals, errors, profile, probe = false) {
   lines.push(
     '',
     'func initialize() -> void:',
+    `    scratch_name = ${literal(t.name)}`,
     `    setup(${[t.x, t.y, t.direction, t.size, t.rotationStyle || 'all around', t.visible].map(literal).join(', ')}, [${outfits.join(', ')}], ${t.currentCostume})`,
   );
+  if (t.sounds?.length) {
+    lines.push(
+      `    audio_library = [${t.sounds.map((s) => `[${literal(s.name)}, preload("res://${s.file}")]`).join(', ')}]`,
+    );
+    lines.push(`    sound_volume = ${literal(t.volume ?? 100)}`);
+  }
   const vars = t.vars.map((v) => quote(v.id) + ': ' + locals.get(v.id));
   lines.push(
     '',
@@ -310,9 +381,19 @@ function actor(t, locals, globals, errors, profile, probe = false) {
     current = s.id;
     let fn = s.fn;
     if (!s.variant) {
-      if (s.event !== 'event_whenflagclicked') error(s.event, 'Unsupported entry point');
-      fn = name('on_', 'green_flag');
-      flags.push(fn);
+      if (s.event === 'event_whenflagclicked') {
+        fn = name('on_', 'green_flag');
+        flags.push(fn);
+      } else if (s.event === 'event_whenkeypressed') {
+        fn = name('on_key_', s.key || 'any');
+        keyHats.push([s.key || 'any', fn]);
+      } else if (s.event === 'event_whenthisspriteclicked') {
+        fn = name('on_', 'clicked');
+        clickHats.push(fn);
+      } else {
+        error(s.event, 'Unsupported entry point');
+        fn = name('on_', 'unsupported');
+      }
     }
     const argName = symbols();
     params = s.args.map((a) => argName('arg_', a));
@@ -334,6 +415,16 @@ function actor(t, locals, globals, errors, profile, probe = false) {
     '',
     'func green_flag() -> void:',
     ...(flags.length ? flags.map((f) => '    ' + f + '()') : ['    pass']),
+    '',
+  );
+  lines.push('func key_hat(key: String) -> void:');
+  for (const [key, fn] of keyHats)
+    lines.push(`    if key == ${literal(key)} or ${literal(key)} == "any":`, `        ${fn}()`);
+  if (!keyHats.length) lines.push('    pass');
+  lines.push(
+    '',
+    'func click_hat() -> void:',
+    ...(clickHats.length ? clickHats.map((fn) => '    ' + fn + '()') : ['    pass']),
     '',
   );
   return lines.join('\n');

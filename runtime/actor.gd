@@ -2,8 +2,23 @@ extends Sprite2D
 
 var stage
 var clock
-var scratch_x: float
-var scratch_y: float
+var _moving_pair := false
+var scratch_x: float:
+	set(value):
+		if pen_is_down and not _moving_pair:
+			var previous := Vector2(scratch_x, scratch_y)
+			scratch_x = value
+			pen_move(previous)
+		else:
+			scratch_x = value
+var scratch_y: float:
+	set(value):
+		if pen_is_down and not _moving_pair:
+			var previous := Vector2(scratch_x, scratch_y)
+			scratch_y = value
+			pen_move(previous)
+		else:
+			scratch_y = value
 var heading: float
 var size_percent: float
 var style: String
@@ -37,16 +52,16 @@ func refresh() -> void:
 	if flip_h:
 		offset.x *= -1
 	scale = Vector2.ONE * size_percent / (100.0 * outfit[3])
+	if material is ShaderMaterial:
+		material.set_shader_parameter("logical_skin_size", texture.get_size() / float(outfit[3]))
 
 func move_steps(distance: float) -> void:
 	var radians := deg_to_rad(90.0 - heading)
-	scratch_x += cos(radians) * distance
-	scratch_y += sin(radians) * distance
+	set_xy(scratch_x + cos(radians) * distance, scratch_y + sin(radians) * distance)
 
 func turn_to(angle: float) -> void:
-	heading = fposmod(angle + 180.0, 360.0) - 180.0
-	if heading == -180.0:
-		heading = 180.0
+	if is_finite(angle):
+		heading = fposmod(angle + 179.0, 360.0) - 179.0
 
 func switch_costume(value: Variant) -> void:
 	if outfits.is_empty():
@@ -124,8 +139,16 @@ static func list_find(items: Array, value: Variant) -> int:
 	return 0
 
 func set_xy(x: float, y: float) -> void:
+	if not pen_is_down:
+		scratch_x = x
+		scratch_y = y
+		return
+	var previous := Vector2(scratch_x, scratch_y)
+	_moving_pair = true
 	scratch_x = x
 	scratch_y = y
+	_moving_pair = false
+	pen_move(previous)
 
 func key_pressed(key: Variant) -> bool:
 	var key_name := text_of(key).to_lower()
@@ -147,3 +170,235 @@ func say_message(message: Variant) -> void:
 		label.add_theme_constant_override("outline_size", 5)
 		add_child(label)
 	label.text = text_of(message)
+
+# Visual state is per actor, while the pen surface is shared by the whole stage.
+var effects := {"color": 0.0, "fisheye": 0.0, "whirl": 0.0, "pixelate": 0.0, "mosaic": 0.0, "brightness": 0.0, "ghost": 0.0}
+const EFFECT_SHADER = preload("res://effects.gdshader")
+
+func set_effect(effect: String, value: float, relative := false) -> void:
+	if not effects.has(effect):
+		return
+	effects[effect] = (effects[effect] if relative else 0.0) + value
+	if not material:
+		var shader_material := ShaderMaterial.new()
+		shader_material.shader = EFFECT_SHADER
+		material = shader_material
+		refresh()
+	material.set_shader_parameter("hue_shift" if effect == "color" else effect, effects[effect])
+
+func clear_effects() -> void:
+	for effect in effects:
+		effects[effect] = 0.0
+	material = null
+
+var pen_is_down := false
+var pen_diameter := 1.0
+var pen_params := {"color": 66.66, "saturation": 100.0, "brightness": 100.0, "transparency": 0.0}
+var pen_shade := 50.0
+var pen_ink := Color.BLUE
+
+# Keep color arithmetic in scalar doubles until quantization. Godot Color's
+# float32 channels otherwise accumulate hue drift across legacy changes.
+static func hsv_bytes(hue: float, saturation: float, value: float) -> Array:
+	var h := hue
+	if h < 0.0 or h >= 360.0:
+		h = fposmod(h, 360.0)
+	var sector := floori(h / 60.0)
+	var f := h / 60.0 - sector
+	var p := value * (1.0 - saturation)
+	var q := value * (1.0 - saturation * f)
+	var t := value * (1.0 - saturation * (1.0 - f))
+	var combinations := [[value,t,p],[q,value,p],[p,value,t],[p,q,value],[t,p,value],[value,p,q]]
+	var rgb: Array = combinations[posmod(sector,6)]
+	return [floori(rgb[0]*255.0), floori(rgb[1]*255.0), floori(rgb[2]*255.0)]
+
+func set_hsv_from_bytes(rgb: Array) -> void:
+	var r: float = rgb[0]/255.0
+	var g: float = rgb[1]/255.0
+	var b: float = rgb[2]/255.0
+	var lo := minf(minf(r,g),b)
+	var hi := maxf(maxf(r,g),b)
+	var hue := 0.0
+	var saturation := 0.0
+	if lo != hi:
+		var offset := 3.0 if r == lo else (5.0 if g == lo else 1.0)
+		var difference := g-b if r == lo else (b-r if g == lo else r-g)
+		hue = (offset - difference/(hi-lo))*60.0
+		if hue == 360.0:
+			hue = 0.0
+		saturation = (hi-lo)/hi
+	pen_params.color = 100.0*hue/360.0
+	pen_params.saturation = 100.0*saturation
+	pen_params.brightness = 100.0*hi
+
+func update_pen_color() -> void:
+	var rgb := hsv_bytes(float(pen_params.color)*360.0/100.0,
+		float(pen_params.saturation)/100.0, float(pen_params.brightness)/100.0)
+	pen_ink = Color(rgb[0]/255.0, rgb[1]/255.0, rgb[2]/255.0,
+		1.0 - float(pen_params.transparency)/100.0)
+
+func pen_move(previous: Vector2) -> void:
+	if pen_is_down:
+		clock.get_pen().stroke(previous * Vector2(1,-1), Vector2(scratch_x,-scratch_y), pen_diameter, pen_ink)
+
+func pen_down() -> void:
+	pen_is_down = true
+	pen_move(Vector2(scratch_x, scratch_y))
+
+func pen_up() -> void:
+	pen_is_down = false
+
+func pen_clear() -> void:
+	clock.get_pen().clear_ink()
+
+func pen_size(value: float, relative := false) -> void:
+	pen_diameter = clampf(value + (pen_diameter if relative else 0.0), 1.0, 1200.0)
+
+func pen_param(param: String, value: float, relative := false) -> void:
+	if not pen_params.has(param):
+		return
+	var amount: float = value + (float(pen_params[param]) if relative else 0.0)
+	pen_params[param] = fposmod(amount, 101.0) if param == "color" else clampf(amount, 0.0, 100.0)
+	update_pen_color()
+
+func pen_color(value: Variant) -> void:
+	var rgb: Array
+	if value is String and value.begins_with("#"):
+		var color := Color.from_string(value, Color.BLACK)
+		rgb = [roundi(color.r*255.0), roundi(color.g*255.0), roundi(color.b*255.0)]
+		pen_params.transparency = 0.0
+	else:
+		var bits := int(number(value)) & 0xffffffff
+		var alpha := (bits >> 24) & 255
+		rgb = [(bits >> 16) & 255, (bits >> 8) & 255, bits & 255]
+		pen_params.transparency = 100.0 * (1.0 - float(alpha if alpha > 0 else 255)/255.0)
+	set_hsv_from_bytes(rgb)
+	pen_shade = float(pen_params.brightness) / 2.0
+	update_pen_color()
+
+func pen_legacy(value: float, hue: bool, relative: bool) -> void:
+	if hue:
+		pen_param("color", value / 2.0, relative)
+		if not relative:
+			pen_params.transparency = 0.0
+	else:
+		pen_shade = fposmod(value + (pen_shade if relative else 0.0), 200.0)
+	var shade := pen_shade if pen_shade <= 100.0 else 200.0 - pen_shade
+	var rgb := hsv_bytes(float(pen_params.color)*360.0/100.0, 1.0, 1.0)
+	for i in range(3):
+		if shade < 50.0:
+			rgb[i] = rgb[i] * ((10.0+shade)/60.0)
+		else:
+			var fraction := (shade-50.0)/60.0
+			rgb[i] = (1.0-fraction)*rgb[i] + fraction*255.0
+	set_hsv_from_bytes(rgb)
+	update_pen_color()
+
+func pen_stamp() -> void:
+	refresh()
+	clock.get_pen().stamp(self)
+
+var scratch_name := ""
+var audio_library: Array = []
+var sound_volume := 100.0
+
+func play_sound(value: Variant, wait: bool) -> void:
+	if audio_library.is_empty():
+		return
+	var index := -1
+	for i in audio_library.size():
+		if value is String and audio_library[i][0] == value:
+			index = i
+			break
+	if index < 0:
+		index = posmod(int(scratch_round(number(value))) - 1, audio_library.size())
+	var stream: AudioStream = audio_library[index][1]
+	# Headless verification has no audio device. Wait on the logical clock
+	# instead of leaving a dummy playback alive at forced test shutdown.
+	if DisplayServer.get_name() == "headless":
+		if wait:
+			await clock.wait_seconds(stream.get_length())
+		return
+	var player := AudioStreamPlayer.new()
+	player.stream = stream
+	player.volume_db = linear_to_db(maxf(sound_volume / 100.0, 0.00001))
+	add_child(player)
+	player.play()
+	if wait:
+		while player.playing:
+			await clock.tick
+		player.queue_free()
+	else:
+		player.finished.connect(player.queue_free, CONNECT_ONE_SHOT)
+
+static func scratch_integer(value: Variant) -> bool:
+	if value is String:
+		return not value.contains(".")
+	if value is bool:
+		return true
+	var n := number(value)
+	return n == floorf(n)
+
+static func scratch_random(a: Variant, b: Variant, ints: bool, floats: bool) -> float:
+	var low := minf(number(a), number(b))
+	var high := maxf(number(a), number(b))
+	if low == high:
+		return low
+	if ints or (not floats and scratch_integer(a) and scratch_integer(b)):
+		return floorf(randf() * (high - low + 1.0)) + low
+	return lerpf(low, high, randf())
+
+func target_position(value: Variant) -> Variant:
+	var target_name := text_of(value)
+	if target_name == "_mouse_":
+		var mouse := get_viewport().get_mouse_position()
+		return Vector2(mouse.x - 240.0, 180.0 - mouse.y)
+	if target_name == "_random_":
+		return Vector2(scratch_round(480.0 * (randf() - 0.5)), scratch_round(360.0 * (randf() - 0.5)))
+	for actor in clock.actors:
+		if actor.scratch_name == target_name:
+			return Vector2(actor.scratch_x, actor.scratch_y)
+	return null
+
+func go_to_target(value: Variant) -> void:
+	var destination = target_position(value)
+	if destination is Vector2:
+		set_xy(destination.x, destination.y)
+
+func point_towards(value: Variant) -> void:
+	if value == "_random_":
+		turn_to(scratch_random(-179, 180, true, false))
+		return
+	var destination = target_position(value)
+	if destination is Vector2:
+		var delta: Vector2 = destination - Vector2(scratch_x, scratch_y)
+		turn_to(rad_to_deg(atan2(delta.x, delta.y)))
+
+# Bounding box of the current transformed costume. Alpha/shader-aware sensing
+# is deliberately not claimed by this approximation.
+func costume_bounds() -> Rect2:
+	refresh()
+	return transform * get_rect()
+
+func bounce_at_edge() -> void:
+	var bounds := costume_bounds()
+	var distance := [maxf(0.0, bounds.position.x), maxf(0.0, bounds.position.y),
+		maxf(0.0, 480.0 - bounds.end.x), maxf(0.0, 360.0 - bounds.end.y)]
+	var edge := distance.find(distance.min())
+	if distance[edge] > 0.0:
+		return
+	var velocity := Vector2.from_angle(deg_to_rad(heading - 90.0))
+	if edge == 0:
+		velocity.x = maxf(0.2, absf(velocity.x))
+	elif edge == 1:
+		velocity.y = maxf(0.2, absf(velocity.y))
+	elif edge == 2:
+		velocity.x = -maxf(0.2, absf(velocity.x))
+	else:
+		velocity.y = -maxf(0.2, absf(velocity.y))
+	turn_to(rad_to_deg(velocity.angle()) + 90.0)
+	# Fence by the transformed bounding box, not renderer-specific silhouette.
+	bounds = costume_bounds()
+	var dx := maxf(0.0, -bounds.position.x) - maxf(0.0, bounds.end.x - 480.0)
+	var dy := maxf(0.0, -bounds.position.y) - maxf(0.0, bounds.end.y - 360.0)
+	set_xy(scratch_x + dx, scratch_y - dy)

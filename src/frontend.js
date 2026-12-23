@@ -62,7 +62,11 @@ function lower({ vm, data }) {
       thread.blockContainer = target.blocks;
       try {
         const ir = new IRGenerator(thread).generate();
-        scripts.push({ event: hat.opcode, ...script(ir.entry) });
+        scripts.push({
+          event: hat.opcode,
+          key: hat.fields?.KEY_OPTION?.value,
+          ...script(ir.entry),
+        });
         for (const [key, proc] of Object.entries(ir.procedures)) {
           procedures.set(key, { variant: key, name: proc.procedureCode, ...script(proc) });
         }
@@ -73,7 +77,7 @@ function lower({ vm, data }) {
     const vars = Object.values(target.variables)
       .filter((v) => v.type === '' || v.type === 'list')
       .map(({ id, name, type, value }) => ({ id, name, type, value }));
-    const { layerOrder, costumes, currentCostume, rotationStyle } = data.targets[i];
+    const { layerOrder, costumes, sounds, volume, currentCostume, rotationStyle } = data.targets[i];
     return {
       name,
       stage: target.isStage,
@@ -87,6 +91,8 @@ function lower({ vm, data }) {
       visible: target.visible,
       layerOrder,
       costumes,
+      sounds,
+      volume,
       currentCostume,
       rotationStyle,
     };

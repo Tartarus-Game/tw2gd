@@ -1,7 +1,7 @@
 # Appended to main.gd for validation builds only.
 func capture(kind: String, site: String, arguments: Array) -> void:
 	var states := []
-	for actor in get_children():
+	for actor in actors:
 		states.append(actor.snapshot())
 	print("TW2GD_EVENT ", JSON.stringify([frame, kind, site, arguments, states], "", true, true))
 
@@ -15,9 +15,9 @@ func replay_closures() -> void:
 		return
 	for row in cases:
 		frame = int(row["frame"])
-		for i in get_child_count():
-			get_child(i).restore_snapshot(row["before"][i])
+		for i in actors.size():
+			actors[i].restore_snapshot(row["before"][i])
 		print("TW2GD_CASE ", int(row["id"]))
-		get_child(int(row["target"])).invoke_procedure(row["variant"], row["args"])
+		actors[int(row["target"])].invoke_procedure(row["variant"], row["args"])
 		print("TW2GD_CASE_END ", int(row["id"]))
 	get_tree().quit()

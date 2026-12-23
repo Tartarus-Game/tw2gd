@@ -1,5 +1,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { normalizeWav } = require('./audio');
 const { resolveProfile } = require('./profiles');
 const { load, lower } = require('./frontend');
 const { actor, bindings, symbols } = require('./backend');
@@ -53,8 +54,34 @@ async function emit(source, options = {}) {
     }
     if (!Number.isInteger(t.currentCostume) || !t.costumes[t.currentCostume])
       ir.errors.push({ target: t.name, opcode: 'costume', reason: 'Invalid initial costume' });
+    const sounds = [];
+    for (const [j, sound] of (t.sounds || []).entries()) {
+      const ext = sound.dataFormat.toLowerCase();
+      const entry = source.zip.file(sound.md5ext || sound.assetId + '.' + ext);
+      if (!entry || !['wav', 'mp3', 'ogg'].includes(ext)) {
+        ir.errors.push({
+          target: t.name,
+          opcode: 'sound',
+          reason: 'Missing or unsupported sound: ' + sound.name,
+        });
+        continue;
+      }
+      const file = `audio/${i}_${j}.${ext}`;
+      try {
+        const bytes = await entry.async('nodebuffer');
+        files.set(file, ext === 'wav' ? normalizeWav(bytes) : bytes);
+      } catch (err) {
+        ir.errors.push({
+          target: t.name,
+          opcode: 'sound',
+          reason: sound.name + ': ' + err.message,
+        });
+        continue;
+      }
+      sounds.push({ ...sound, file });
+    }
     const script = actor(
-      { ...t, costumes },
+      { ...t, costumes, sounds },
       t.stage ? globals : bindings(t),
       globals,
       ir.errors,
@@ -67,12 +94,12 @@ async function emit(source, options = {}) {
       '',
       `[node name="${stem}" type="Sprite2D" parent="."]`,
       `script = ExtResource("${i + 2}")`,
-      'z_index = ' + Math.min(4096, Math.max(-4096, Math.trunc(t.layerOrder ?? i))),
+      'z_index = ' + (t.stage ? -2 : Math.min(4096, Math.max(0, Math.trunc(t.layerOrder ?? i)))),
     );
   }
   if (ir.errors.length) return { ir, files: new Map() };
   files.set('main.tscn', [...resources, '', ...nodes, ''].join('\n'));
-  for (const file of ['actor.gd', 'main.gd', 'project.godot'])
+  for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd'])
     files.set(file, await fs.readFile(path.join(__dirname, '../runtime', file)));
   if (options.probe) {
     const observer = await fs.readFile(path.join(__dirname, 'lab/observer.gd'), 'utf8');
@@ -80,8 +107,8 @@ async function emit(source, options = {}) {
       .get('main.gd')
       .toString()
       .replace(
-        '\tfor actor in get_children():\n\t\tactor.green_flag()',
-        '\tif "--closure-replay" in OS.get_cmdline_user_args():\n\t\treplay_closures()\n\t\treturn\n\tfor actor in get_children():\n\t\tactor.green_flag()',
+        '\tfor actor in actors:\n\t\tactor.green_flag()',
+        '\tif "--closure-replay" in OS.get_cmdline_user_args():\n\t\treplay_closures()\n\t\treturn\n\tfor actor in actors:\n\t\tactor.green_flag()',
       );
     files.set('main.gd', main + '\n' + observer);
   }

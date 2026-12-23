@@ -27,16 +27,17 @@ test('real TW lowering including mutation, scopes, variant and block provenance'
 
 test('unsupported operations on separate stacks both produce diagnostics', async () => {
   const buffer = await edit((b) => {
-    b.up.opcode = 'pen_penDown';
+    b.up.opcode = 'event_broadcast';
+    b.up.inputs = { BROADCAST_INPUT: [1, [11, 'message', 'message-id']] };
     b.more = { ...b.start, next: 'clear' };
-    b.clear = { ...b.up, opcode: 'pen_clear', parent: 'more' };
+    b.clear = { ...b.up, opcode: 'event_broadcastandwait', parent: 'more' };
   });
   const { ir, files } = await compile(buffer);
   assert.deepEqual(
     ir.errors.map((e) => [e.block, e.opcode]),
     [
-      ['up', 'pen.down'],
-      ['clear', 'pen.clear'],
+      ['up', 'event.broadcast'],
+      ['clear', 'event.broadcastAndWait'],
     ],
   );
   assert.equal(files.size, 0);
