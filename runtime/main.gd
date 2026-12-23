@@ -96,7 +96,11 @@ func wait_seconds(seconds: float) -> void:
 	while frame < until:
 		await tick
 
+const INPUT_ACTIONS := {}
 var keys_down := {}
+
+func action_pressed(action: String, scratch_key: String) -> bool:
+	return replay_keys.has(scratch_key) if replay_enabled else Input.is_action_pressed(action)
 var timer_start := 0
 func timer_value() -> float:
 	return (roundf(frame * 1000.0 / Engine.physics_ticks_per_second)-roundf(timer_start * 1000.0 / Engine.physics_ticks_per_second))/1000.0
@@ -117,7 +121,14 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed:
 		var keys := {KEY_UP: "up arrow", KEY_DOWN: "down arrow", KEY_LEFT: "left arrow",
 			KEY_RIGHT: "right arrow", KEY_SPACE: "space", KEY_ENTER: "enter"}
-		trigger_key(keys.get(event.keycode, OS.get_keycode_string(event.keycode).to_lower()))
+		var raw_name: String=keys.get(event.keycode, OS.get_keycode_string(event.keycode).to_lower())
+		var routed:=false
+		for scratch_key in INPUT_ACTIONS:
+			if event.is_action_pressed(INPUT_ACTIONS[scratch_key],true):
+				trigger_key(scratch_key)
+				routed=true
+		if not routed and not INPUT_ACTIONS.has(raw_name):
+			trigger_key(raw_name)
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		var clicked = null
 		for actor in actors.slice(1):

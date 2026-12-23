@@ -30,7 +30,10 @@ test('readable asset tables, source map, and context-free proof preserve observe
   const old=legacy.files.get('actor_arrow.gd'),pretty=readable.files.get('actor_arrow.gd');
   assert.match(old,/func proc_advance\(_ctx,/);
   assert.match(pretty,/func proc_advance\(arg_distance:/);
-  assert.match(pretty,/Assets\.costumes\(\)/);
+  assert.match(pretty,/scratch_assets\.costumes\(\)/);
+  assert.ok(readable.files.has('metadata/actor_arrow_assets.tres'));
+  const scriptAssets=await emit(source,{readability:{nativeAssetResources:false}});
+  assert.match(scriptAssets.files.get('actor_arrow.gd'),/Assets\.costumes\(\)/);
   assert.ok(!legacy.files.has('source-map.json'));
   const map=JSON.parse(readable.files.get('source-map.json'));
   for(const actor of map.actors){

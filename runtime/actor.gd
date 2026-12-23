@@ -1,6 +1,7 @@
 extends Sprite2D
 const Collision = preload("res://collision.gd")
 const sMath = preload("res://s_math.gd")
+@export var scratch_assets: Resource
 var outfit_is_svg := false
 var collision_images := {}
 var collision_matrix_cache := PackedFloat32Array()
@@ -224,6 +225,8 @@ func key_pressed(key: Variant) -> bool:
 	var special := {"up arrow": KEY_UP, "down arrow": KEY_DOWN, "left arrow": KEY_LEFT, "right arrow": KEY_RIGHT, "space": KEY_SPACE, "enter": KEY_ENTER}
 	if key_name == "any":
 		return not clock.keys_down.is_empty()
+	if clock.INPUT_ACTIONS.has(key_name):
+		return clock.action_pressed(clock.INPUT_ACTIONS[key_name],key_name)
 	if special.has(key_name):
 		return Input.is_key_pressed(special[key_name])
 	return key_name.length() == 1 and Input.is_key_pressed(key_name.to_upper().unicode_at(0))

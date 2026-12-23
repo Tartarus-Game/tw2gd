@@ -14,6 +14,7 @@ class ScriptThread extends RefCounted:
 	var waiting: Array = []
 	var fuel := 2000000
 
+var events = null
 var threads: Array = []
 var executable_actors: Array = []
 var current_thread: ScriptThread
@@ -34,6 +35,7 @@ func _ready() -> void:
 	executable_actors.sort_custom(func(a,b): return a.z_index<b.z_index)
 	for actor in actors:
 		actor.initialize()
+	if events: events.connect_scheduler(self)
 	initialize_monitors()
 	apply_replay_input()
 	for actor in _reverse_actors():
@@ -218,10 +220,17 @@ func stop_all(job: ScriptThread) -> void:
 			actor.clear_sound_effects()
 
 func broadcast_message(message: String) -> Array:
+	if events:
+		return events.send(message)
 	var jobs: Array = []
-	for actor in _reverse_actors():
-		jobs.append_array(actor.broadcast_hat(message.to_lower()))
+	_dispatch_broadcast(jobs,message.to_lower())
 	return jobs
+
+func _dispatch_broadcast(jobs: Array, message: String) -> void:
+	# Signal callbacks never execute the user handlers immediately. Ordered
+	# enqueuing preserves front/back layer order, clone and restart behavior.
+	for actor in _reverse_actors():
+		jobs.append_array(actor.broadcast_hat(message))
 
 func trigger_key(key: String) -> void:
 	for actor in _reverse_actors():
@@ -245,6 +254,7 @@ func create_clone(requester: Node, target_name: String) -> void:
 	if source == null or source == actors[0]:
 		return
 	var copy = source.get_script().new()
+	copy.scratch_assets = source.scratch_assets
 	add_child(copy)
 	actors.append(copy)
 	executable_actors.insert(executable_actors.find(source),copy)

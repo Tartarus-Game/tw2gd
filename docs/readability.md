@@ -5,7 +5,7 @@ optimization profile and the optional C# hotspot backend. Every presentation
 or conservative code simplification can be independently enabled or disabled.
 
 ```sh
-# All thirteen readability switches (default)
+# All sixteen readability switches (default)
 node src/cli.js game.sb3 build/game --readable
 
 # Legacy output layout; independently keep the existing IR optimizations
@@ -39,10 +39,13 @@ node src/cli.js game.sb3 build/game-baseline --compact --baseline
 | `numericArguments` | Infer arguments used exclusively through numeric conversion, move conversion to invocation boundaries, and emit typed float parameters without pretending that mixed arguments are numeric. Disabled in raw closure-probe builds. |
 | `foldDegrees` | Fold verified constant mathematical degree-to-radian conversions into readable PI fractions in native trigonometric trials; do not fold dynamic angles or change Scratch rounding. |
 | `sMathClass` | Namespace compatible arithmetic, coercion and degree-based trigonometry through the standalone sMath script instead of Actor helper names. Disable to emit legacy adapter calls. |
+| `signalBroadcasts` | Generate named Godot signals for static broadcasts and connect them to the order-preserving Scratch scheduler; dynamic broadcasts use the same bus. |
+| `nativeInputMap` | Export static key bindings as native Godot InputMap actions with a replay-aware input boundary. |
+| `nativeAssetResources` | Generate editor-visible .tres costume/audio resources and expose their metadata on actors; takes precedence over splitAssets. |
 
 The equivalent programmatic API is `compile(buffer, {readability: false})`
 or `compile(buffer, {readability: {splitAssets: false}})`. Object settings
-override defaults. All thirteen are independent of `simplify` and
+override defaults. All sixteen are independent of `simplify` and
 `csharpHotspots`. Use `--compact --baseline` for the most conservative
 pre-readability output. Human-readable layout is not optimized for minimum
 byte count; the existing closure-based IR optimization search is separate.
@@ -140,3 +143,5 @@ numeric; the original Scratch coordinate coercion is retained in named math
 helpers. This is a code maintenance decision, not simply a text layout change.
 
 See [native function candidates and human review](native-functions.md) for the independent primitive selection modes and angle domain rules.
+
+See [native Godot integration](native-integration.md) for signals, InputMap, resources and the CPU-only benchmark.

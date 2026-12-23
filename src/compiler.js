@@ -7,6 +7,8 @@ const { needsScheduler } = require('./scheduling');
 const { normalizeWav, soundContainer, decodeAudioContainer } = require('./audio');
 const { resolveProfile } = require('./profiles');
 const { load, lower } = require('./frontend');
+const {assetResource}=require('./assets');
+const { broadcastCatalog, signalBus, inputCatalog, inputSettings }=require('./events');
 const { resolveNames } = require('./names');
 const { stateTypes } = require('./analysis');
 const { resolveReadability } = require('./readability');
@@ -41,6 +43,8 @@ async function emit(source, options = {}) {
   const aliases=resolveNames(targets,options.names,reserved);
   const globals = bindings(targets[0],aliases.get(targets[0].name));
   const scheduled = needsScheduler(ir);
+  const broadcasts=scheduled&&readability.signalBroadcasts?broadcastCatalog(targets):null;
+  const inputs=readability.nativeInputMap?inputCatalog(targets):null;
   function colorSensing(node) {
     if (!node || typeof node !== 'object') return false;
     if (['sensing.touchingColor','sensing.colorTouchingColor'].includes(node.opcode)) return true;
@@ -103,8 +107,11 @@ async function emit(source, options = {}) {
       }
       sounds.push({ ...sound, file });
     }
-    const metadata = {target:t.name, file:stem + '.gd', assets:'metadata/' + stem + '_assets.gd'};
-    if(readability.splitAssets) files.set(metadata.assets,assetSource({...t,costumes,sounds}));
+    const metadata = {target:t.name, file:stem + '.gd', assets:'metadata/' + stem + (readability.nativeAssetResources?'_assets.tres':'_assets.gd')};
+    if(readability.nativeAssetResources) {
+      files.set(metadata.assets,assetResource({...t,costumes,sounds}));
+      resources.push(`[ext_resource type="Resource" path="res://${metadata.assets}" id="assets_${i}"]`);
+    }else if(readability.splitAssets) files.set(metadata.assets,assetSource({...t,costumes,sounds}));
     else delete metadata.assets;
     const script = actor(
       { ...t, costumes, sounds },
@@ -120,6 +127,8 @@ async function emit(source, options = {}) {
       types,
       aliases.get(t.name),
       operators,
+      broadcasts,
+      inputs,
     );
     if(readability.sourceMap||operators.enabled)sourceMap.actors.push(metadata);
     files.set(stem + '.gd', script);
@@ -129,6 +138,7 @@ async function emit(source, options = {}) {
       `[node name="${stem}" type="Sprite2D" parent="."]`,
       `script = ExtResource("${i + 2}")`,
       'z_index = ' + (t.stage ? -2 : Math.min(4096, Math.max(0, Math.trunc(t.layerOrder ?? i)))),
+      ...(readability.nativeAssetResources?[`scratch_assets = ExtResource("assets_${i}")`]:[]),
     );
   }
   if (ir.errors.length) return { ir, files: new Map() };
@@ -143,9 +153,13 @@ async function emit(source, options = {}) {
   }
   if(readability.sourceMap)files.set('source-map.json',JSON.stringify(sourceMap,null,2)+'\n');
   files.set('main.tscn', [...resources, '', ...nodes, ''].join('\n'));
-  for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd', 'collision.gd', 's_math.gd'])
+  for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd', 'collision.gd', 's_math.gd', 'costume_library.gd'])
     files.set(file, await fs.readFile(path.join(__dirname, '../runtime', file)));
-  if (scheduled) files.set('scheduler.gd',await fs.readFile(path.join(__dirname,'../runtime/scheduler.gd')));
+  if (scheduled) {
+    let scheduler=await fs.readFile(path.join(__dirname,'../runtime/scheduler.gd'),'utf8');
+    if(broadcasts){files.set('events.gd',signalBus(broadcasts));scheduler=scheduler.replace('var events = null','var events = preload("res://events.gd").new()');}
+    files.set('scheduler.gd',scheduler);
+  }
   const cfg=ir.config || {width:480,height:360,framerate:30,hq:false,fencing:true,miscLimits:true};
   files.set('project.godot', files.get('project.godot').toString()
     .replace('window/size/viewport_width=480','window/size/viewport_width='+cfg.width)
@@ -158,6 +172,10 @@ async function emit(source, options = {}) {
     .replace('var renderer_fencing := true','var renderer_fencing := '+cfg.fencing)
     .replace('var misc_limits := true','var misc_limits := '+cfg.miscLimits));
 
+  if(inputs?.size){
+    files.set('project.godot',files.get('project.godot').toString()+inputSettings(inputs));
+    files.set('main.gd',files.get('main.gd').toString().replace('const INPUT_ACTIONS := {}','const INPUT_ACTIONS := '+JSON.stringify(Object.fromEntries([...inputs].map(([key,row])=>[key,row.action])))));
+  }
   if (collisionPen) files.set('main.gd',files.get('main.gd').toString().replace('var collision_pen_pixels := false','var collision_pen_pixels := true'));
   files.set('main.gd', files.get('main.gd').toString().replace('const MONITOR_DEFS := "[]"', 'const MONITOR_DEFS := ' + JSON.stringify(JSON.stringify(ir.monitors || []))));
   if (options.probe) {

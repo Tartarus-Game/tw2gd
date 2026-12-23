@@ -1,7 +1,7 @@
 // A reviewable, source-controlled naming overlay. Keys are source IDs and
 // procedure variants, never line numbers or guessed semantic names.
-const forbidden=new Set(`if elif else for while match break continue pass return class class_name extends is in as self super signal func static var const enum await yield assert breakpoint preload true false null INF NAN void int float bool String Array Dictionary Variant Node Sprite2D stage clock Assets initialize snapshot restore_snapshot invoke_procedure scalar_by_name monitor_value monitor_name green_flag click_hat key_hat clone_hat clone_from broadcast_hat backdrop_hat poll_hats position global_position rotation rotation_degrees scale texture visible offset centered flip_h flip_v name z_index show hide get_node get_parent add_child queue_free get set print number`.split(' '));
-const generated=/^(?:v_|list_|proc_|on_|arg_|value_|loop_|bubble_|_ctx$|_i\d|_hot_)/u;
+const forbidden=new Set(`if elif else for while match break continue pass return class class_name extends is in as self super signal func static var const enum await yield assert breakpoint preload true false null INF NAN void int float bool String Array Dictionary Variant Node Sprite2D stage clock Assets scratch_assets initialize snapshot restore_snapshot invoke_procedure scalar_by_name monitor_value monitor_name green_flag click_hat key_hat clone_hat clone_from broadcast_hat backdrop_hat poll_hats position global_position rotation rotation_degrees scale texture visible offset centered flip_h flip_v name z_index show hide get_node get_parent add_child queue_free get set print number`.split(' '));
+const generated=/^(?:v_|list_|proc_|on_|arg_|value_|loop_|bubble_|jobs_|_ctx$|_i\d|_hot_)/u;
 function validateName(name,reserved){
   if(typeof name!=='string'||!/^[_\p{L}][_\p{L}\p{N}]*$/u.test(name)||forbidden.has(name)||reserved.has(name)||generated.test(name))throw Error('Invalid or reserved naming alias: '+name);
   return name;

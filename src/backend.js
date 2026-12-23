@@ -56,7 +56,7 @@ function bindings(target, aliases) {
   return new Map(target.vars.map((v) => [v.id, aliases?.variables.get(v.id) || name(v.type === 'list' ? 'list_' : 'v_', v.name)]));
 }
 
-function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map(), scheduled = false, readability = {}, metadata = {}, types = null, aliases = null, operators = {mode:'off',proven:new Set()}) {
+function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map(), scheduled = false, readability = {}, metadata = {}, types = null, aliases = null, operators = {mode:'off',proven:new Set()}, broadcasts = null, inputs = null) {
   const lines = ['extends "res://actor.gd"', ''];
   const name = symbols();
   const operatorMap=operators.enabled?operatorSites(t):null;
@@ -69,7 +69,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     metadata.functions = []; metadata.blocks = [];
     metadata.variables = t.vars.map(v=>({id:v.id,label:v.name,name:locals.get(v.id)}));
   }
-  if (readability.splitAssets) lines.push('const Assets = preload("res://' + metadata.assets + '")', '');
+  if (readability.splitAssets&&!readability.nativeAssetResources) lines.push('const Assets = preload("res://' + metadata.assets + '")', '');
   const procs = new Map(t.procedures.map((p) => [p.variant, { ...p, fn: aliases?.procedures.get(p.variant)?.name || name('proc_', p.name) }]));
   const flags = [],
     keyHats = [],
@@ -390,8 +390,14 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         return 'clock.mouse_scratch.y';
       case 'mouse.down':
         return 'clock.mouse_down_state';
-      case 'keyboard.pressed':
+      case 'keyboard.pressed': {
+        let n=a.key;
+        if(n?.opcode==='cast.toString')n=n.inputs.target;
+        const key=n?.opcode==='constant'&&typeof n.inputs.value==='string'?n.inputs.value.toLowerCase():null;
+        const action=inputs?.get(key)?.action;
+        if(action)return `clock.action_pressed(${literal(action)}, ${literal(key)})`;
         return 'key_pressed(' + expr(a.key) + ')';
+      }
       case 'timer.get':
         return 'clock.timer_value()';
       case 'looks.size':
@@ -504,12 +510,26 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           emit('clock.stop_others(self, _ctx)');
           break;
         case 'event.broadcast':
-          emit(`clock.broadcast_message(${expr(a.broadcast)})`);
+        case 'event.broadcastAndWait': {
+          const wait=b.opcode==='event.broadcastAndWait';
+          let n=a.broadcast;
+          if(n.opcode==='cast.toString')n=n.inputs.target;
+          const signal=n.opcode==='constant'&&typeof n.inputs.value==='string'?broadcasts?.get(n.inputs.value.toLowerCase()):null;
+          if(signal){
+            if(wait){
+              const jobs=name('jobs_',signal);
+              emit(`var ${jobs}: Array = []`);
+              emit(`clock.events.${signal}.emit(${jobs})`);
+              emit(`await clock.wait_threads(_ctx, ${jobs})`);
+            }else emit(`clock.events.${signal}.emit([])`);
+          }else{
+            const sender=broadcasts?'clock.events.send':'clock.broadcast_message';
+            const call=`${sender}(${expr(a.broadcast)})`;
+            emit(wait?`await clock.wait_threads(_ctx, ${call})`:call);
+          }
+          if(wait)emit('if _ctx.stopped: '+finish());
           break;
-        case 'event.broadcastAndWait':
-          emit(`await clock.wait_threads(_ctx, clock.broadcast_message(${expr(a.broadcast)}))`);
-          emit('if _ctx.stopped: '+finish());
-          break;
+        }
         case 'control.createClone':
           emit(`clock.create_clone(self,${expr(a.target)})`);
           break;
@@ -756,11 +776,11 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     '',
     'func initialize() -> void:',
     `    scratch_name = ${literal(t.name)}`,
-    `    setup(${[t.x, t.y, t.direction, t.size, t.rotationStyle || 'all around', t.visible].map(literal).join(', ')}, ${readability.splitAssets?'Assets.costumes()':'['+outfits.join(', ')+']'}, ${t.currentCostume})`,
+    `    setup(${[t.x, t.y, t.direction, t.size, t.rotationStyle || 'all around', t.visible].map(literal).join(', ')}, ${readability.nativeAssetResources?'scratch_assets.costumes()':readability.splitAssets?'Assets.costumes()':'['+outfits.join(', ')+']'}, ${t.currentCostume})`,
   );
   if (t.sounds?.length) {
     lines.push(
-      `    audio_library = ${readability.splitAssets?'Assets.sounds()':'['+t.sounds.map(s => `[${literal(s.name)}, preload("res://${s.file}")]`).join(', ')+']'}`,
+      `    audio_library = ${readability.nativeAssetResources?'scratch_assets.sounds()':readability.splitAssets?'Assets.sounds()':'['+t.sounds.map(s => `[${literal(s.name)}, preload("res://${s.file}")]`).join(', ')+']'}`,
     );
   }
   lines.push(`    sound_volume = ${literal(t.volume ?? 100)}`);
@@ -889,7 +909,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
   if (monitorGlue.length) lines.push('', '# Runtime variable lookup, monitors and snapshots', ...monitorGlue);
   if (readability.sourceMap) lines.push('', '# Runtime event registration and clone plumbing');
   const callHat = (site,fn,restart) => scheduled ?
-    `clock.enqueue(self, ${quote(site)}, Callable(self,${quote(fn)}), ${restart})` : `${fn}()`;
+    `clock.enqueue(self, ${quote(site)}, ${broadcasts?fn:`Callable(self,${quote(fn)})`}, ${restart})` : `${fn}()`;
   lines.push('', 'func green_flag() -> void:',
     ...(flags.length ? flags.map(([site,fn])=>'    '+callHat(site,fn,true)) : ['    pass']), '');
   lines.push('func key_hat(key: String) -> void:');
