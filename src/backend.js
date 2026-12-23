@@ -3,6 +3,7 @@ const { numericParameters, contextFreeProcedures, commandProcedures, numericArgu
 const {specs:functionSpecs,foldDegrees}=require('./native-functions');
 const {ops:operatorSymbols,names:operatorNames,operatorSites,reviewId,operationDescription}=require('./operators');
 const { wrapLines, namespaceMath } = require('./readability');
+const { createSourceMap } = require('./source-map');
 const quote = JSON.stringify;
 function literal(value) {
   if (Array.isArray(value)) return '[' + value.map(literal).join(', ') + ']';
@@ -69,6 +70,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     metadata.functions = []; metadata.blocks = [];
     metadata.variables = t.vars.map(v=>({id:v.id,label:v.name,name:locals.get(v.id)}));
   }
+  const provenance = readability.sourceMap ? createSourceMap(t, metadata) : null;
   if (readability.splitAssets&&!readability.nativeAssetResources) lines.push('const Assets = preload("res://' + metadata.assets + '")', '');
   const procs = new Map(t.procedures.map((p) => [p.variant, { ...p, fn: aliases?.procedures.get(p.variant)?.name || name('proc_', p.name) }]));
   const flags = [],
@@ -422,7 +424,9 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     for (const b of blocks) {
       exprEmit = emit;
       current = b.blockId;
-      if (readability.sourceMap && current != null) metadata.blocks.push({id:current,owner:owner.variant||owner.id,line:lines.length+1});
+      const mapped = provenance?.begin(b, lines.length + 1);
+      const block = readability.sourceMap && current != null ? {id:current,owner:owner.variant||owner.id,line:lines.length+1} : null;
+      if (block) metadata.blocks.push(block);
       const a = b.inputs;
       switch (b.opcode) {
         case 'control.if':
@@ -758,15 +762,20 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         default:
           error(a.opcode || b.opcode);
       }
+      provenance?.end(mapped, lines.length);
+      if (block) block.lineEnd = lines.length;
     }
   }
 
   if (readability.sourceMap) lines.push('# Scratch variables (original scope and declaration order)');
-  for (const v of t.vars) {
+  for (const [index, v] of t.vars.entries()) {
+    const declaration = readability.sourceMap ? metadata.variables[index] : null;
+    if (declaration) declaration.line = lines.length + 1;
     const head = `var ${locals.get(v.id)}: ${v.type === 'list' ? 'Array' : (readability.typedState && types?.numericOwn(t,v.id)?'float':'Variant')} = `;
     if (readability.formatData && Array.isArray(v.value) && literal(v.value).length > 100) {
       lines.push(head+'[', ...v.value.map(x=>'    '+literal(x)+','), ']');
     } else lines.push(head+literal(v.value));
+    if (declaration) declaration.lineEnd = lines.length;
   }
   const outfits = t.costumes.map(
     (c, i) =>
@@ -857,7 +866,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         fn = name('on_', 'edge');
         const predicate = s.body[0];
         if (predicate?.opcode !== 'hat.edge') error(s.event, 'Missing edge predicate');
-        else { edgePredicate=expr(predicate.inputs.condition); edgeHats.push([s.id,fn,edgePredicate]); }
+        else { edgePredicate=expr(predicate.inputs.condition); edgeHats.push([s.id,fn,edgePredicate,predicate]); }
       } else if (scheduled && s.event === 'event_whenbackdropswitchesto') {
         fn = name('on_backdrop_', s.backdrop || 'backdrop');
         backdropHats.push([s.backdrop || '',s.id,fn]);
@@ -905,6 +914,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     stack(s.event === 'event_whengreaterthan' && scheduled ? s.body.slice(1) : s.body);
     if (probe) capture(s.variant ? 'exit' : 'done');
     if (s.variant && !commands.has(s.variant)) lines.push('    return ""');
+    if (readability.sourceMap) metadata.functions.at(-1).lineEnd = lines.length;
   }
   if (monitorGlue.length) lines.push('', '# Runtime variable lookup, monitors and snapshots', ...monitorGlue);
   if (readability.sourceMap) lines.push('', '# Runtime event registration and clone plumbing');
@@ -927,12 +937,14 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       lines.push('    return jobs','');
     }
     lines.push('func poll_hats() -> void:');
-    for(const [site,fn,condition] of edgeHats){
+    for(const [site,fn,condition,predicate] of edgeHats){
+      const mapped = provenance?.begin(predicate, lines.length + 1);
       lines.push(`    if not clock.is_site_active(self,${quote(site)}):`,
         `        var rising: bool = ${condition}`,
         `        if rising and not edge_states.get(${quote(site)},false):`,
         '            '+callHat(site,fn,false),
         `        edge_states[${quote(site)}] = rising`);
+      provenance?.end(mapped, lines.length);
     }
     if(!edgeHats.length)lines.push('    pass');
     lines.push('');
@@ -946,12 +958,26 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     lines.push('');
   }
   if(readability.sMathClass)for(let i=0;i<lines.length;i++)lines[i]=namespaceMath(lines[i]);
+  function mapOperators(formatted) {
+    if(!operatorMap) return;
+    const indexed = new Map((metadata.sites || []).map(row => [row.id,row]));
+    for(const row of operatorMap.sites) {
+      const mapped = indexed.get(row.id);
+      if(mapped?.line != null) {
+        row.line = mapped.line;
+        row.lineEnd = mapped.lineEnd;
+        row.mapping = mapped.mapping;
+      } else if(formatted && row.line) row.line = formatted.lineMap[row.line-1] ?? row.line;
+    }
+  }
   if(readability.wrapExpressions) {
     const formatted=wrapLines(lines);
-    if(readability.sourceMap)for(const row of [...metadata.functions,...metadata.blocks])row.line=formatted.lineMap[row.line-1]??row.line;
-    if(operatorMap)for(const row of operatorMap.sites)if(row.line)row.line=formatted.lineMap[row.line-1]??row.line;
+    provenance?.finish(formatted.lines, formatted);
+    mapOperators(formatted);
     return formatted.lines.join('\n');
   }
+  provenance?.finish(lines);
+  mapOperators();
   return lines.join('\n');
 }
 function assetSource(t) {

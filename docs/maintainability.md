@@ -1,0 +1,41 @@
+# 工程可维护性与共享 IR 分析
+
+可维护性不是自动调优后的美化，而是过程级验证、原生代码选择和调优的前置依赖。
+仍使用固定 TurboWarp IR，不增加另一套 SB3 翻译器。默认可读性选项 `sourceMap` 同时输出以下资料；关闭后不增加这些文件。
+
+## 源码追踪
+
+`source-map.json` version 2 包含输入 SB3 SHA-256，以及每个角色脚本的生成文本 SHA-256。
+保留 v1 的函数、变量和语句记录，增加生成行范围（闭区间，1-based）、完整 IR site 清单和类型位掩码。
+同一输入、固定 TW 版本下，site ID 为 `[target, owner, path]`，不依赖生成名称、排版或优化配置。此前 operator profile 的 ID 保持不变。
+
+- **emitted**：实际生成的语句范围，可含嵌套语句及辅助代码。
+- **enclosing**：reporter 继承最近已生成的祖先范围，不声称精确到表达式、列或原始 Scratch reporter ID。TurboWarp IR 本身没有为每个 reporter 保留 Block ID。
+- **unmapped**：未获得生成位置，不伪造位置。
+
+在 Godot 出现错误行时可反向定位最内层已生成 IR 节点：
+
+```sh
+node src/cli.js examples/demo.sb3 build/readable --ir
+node scripts/locate-source.js build/readable actor_arrow.gd 16
+```
+
+脚本被人工修改后哈希不匹配会显式拒绝定位；不会误报旧行号。辅助文件不进入 Godot 运行时。
+原生候选的反例报告复用这些位置，即使运算折叠到复合赋值，也能找到所属语句。
+
+## 共享依赖分析
+
+`src/ir.js` 是结构化 IR 的共享遍历器，区分语句、reporter 与常量数据。
+类型分析、候选运算索引和闭包验证使用相同遍历规则，避免漏掉嵌套在表达式内的自定义过程调用。
+`effects.json` 包含每个事件/过程的 direct read/write，以及通过过程调用图（包括递归和区分 Warp 变体）的传递 read/write。状态地址是 `[targetIndex, field, variableId]`，同名变量不会混淆。
+
+当前仅建模 trace-1 的字段集合（变量、列表、角色坐标、方向）；`unresolved` 保留未建模操作、潜在随机索引、云状态、让出及未知调用。
+因此空的 unresolved **不是通用程序纯度证明**，例如更广语境下移动角色还可能绘制 Pen。既有 lab 仍须先通过 trace-1 契约，不会因通用分析存在就允许并发或外部副作用进入闭包。
+后续统一输入、副作用与控制流契约应在这一个模型中扩展，而非增加相互矛盾的分析表。
+
+## 验证
+
+- 固定上游 114 份工程静态对照：112 份生成成功，其中 111 份运行时文件与合并后的基线逐字节相同，另一份 `tw-procedure-return-simple.sb3` 因新发现的 reporter 调用参数类型证据改变生成代码，通过实际原版与 Godot 断言流对照；1 份未支持的语义与 1 份坏图保持明确诊断。
+- 2,680 个上游 operator/function site ID 保持一致。
+- Dusttrust case（资产不合并到 main）：14 个角色、44,018 个 IR site，6,744 个实际语句范围、37,274 个祖先范围，0 个未定位；6,053 个既有候选 ID 不变，377 个入口依赖摘要，39 个生成运行时文件逐字节一致。
+- 新测试覆盖换行重映射、嵌套范围、失效哈希、表达式内的调用、常量数据隔离和递归副作用传递。真实图形输出和完整游戏行为不因这些元数据测试而获得新的等价证明。

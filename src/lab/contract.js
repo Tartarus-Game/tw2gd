@@ -1,76 +1,14 @@
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
-const { InputType } = require('scratch-vm/src/compiler/enums');
 const tw = require('../../package.json').dependencies['scratch-vm'];
+const { supported, deterministicIndex } = require('../ir-effects');
+const { walkIR } = require('../ir');
 
-// The first contract only observes coordinates, scalars, lists and procedure calls.
-// A new opcode must opt into this set or extend both observers first.
-const supported = new Set([
-  'control.if',
-  'control.repeat',
-  'control.while',
-  'procedures.call',
-  'procedures.argument',
-  'var.get',
-  'var.set',
-  'constant',
-  'cast.toNumber',
-  'cast.toBoolean',
-  'cast.toString',
-  'list.add',
-  'list.deleteAll',
-  'list.delete',
-  'list.replace',
-  'list.length',
-  'list.get',
-  'list.indexOf',
-  'list.contains',
-  'motion.x',
-  'motion.y',
-  'motion.setX',
-  'motion.setY',
-  'motion.setXY',
-  'motion.changeX',
-  'motion.changeY',
-  'motion.step',
-  'motion.direction',
-  'op.add',
-  'op.subtract',
-  'op.divide',
-  'op.multiply',
-  'op.mod',
-  'op.round',
-  'op.abs',
-  'op.floor',
-  'op.ceiling',
-  'op.sqrt',
-  'op.equals',
-  'op.greater',
-  'op.less',
-  'op.and',
-  'op.or',
-  'op.not',
-  'op.join',
-  'op.contains',
-  'op.length',
-]);
-// The list index sentinel "random"/"any" is also an RNG query, even
-// though the node is a list operation and not op.random.
-function deterministicIndex(index) {
-  if (!index) return true;
-  if (index.opcode === 'constant') return !['random', 'any'].includes(index.inputs.value);
-  const safe =
-    InputType.NUMBER_OR_NAN | InputType.STRING_NUM | InputType.STRING_BOOLEAN | InputType.BOOLEAN;
-  return Boolean(index.type && !(index.type & ~safe));
-}
 function check(node) {
   if (!supported.has(node.opcode)) throw Error('Outside trace contract: ' + node.opcode);
   if (node.opcode.startsWith('list.') && !deterministicIndex(node.inputs.index))
     throw Error('Potential random list index outside trace contract');
   for (const input of Object.values(node.inputs)) {
-    if (input?.opcode) check(input);
-    if (Array.isArray(input?.blocks)) input.blocks.forEach(check);
-    if (Array.isArray(input)) input.forEach(check);
     if (input?.isCloud) throw Error('Cloud state is not replayable');
   }
 }
@@ -83,7 +21,7 @@ function contract(ir, buffer) {
   for (const p of procedures)
     if (p.yields || !p.body.length)
       throw Error('Expected a nonempty synchronous procedure: ' + p.variant);
-  for (const s of [...scripts, ...procedures]) s.body.forEach(check);
+  for (const s of [...scripts, ...procedures]) for (const {node} of walkIR(s.body)) check(node);
   return {
     format: 'tw2gd/trace-1',
     source: createHash('sha256').update(buffer).digest('hex'),

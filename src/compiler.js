@@ -11,6 +11,7 @@ const {assetResource}=require('./assets');
 const { broadcastCatalog, signalBus, inputCatalog, inputSettings }=require('./events');
 const { resolveNames } = require('./names');
 const { stateTypes } = require('./analysis');
+const { analyzeEffects } = require('./ir-effects');
 const { resolveReadability } = require('./readability');
 const { actor, assetSource, bindings, symbols } = require('./backend');
 
@@ -34,7 +35,7 @@ async function emit(source, options = {}) {
   const profile = resolveProfile(options);
   const operators=operatorSettings(options,source.sourceHash);
   const readability = resolveReadability(options.readability);
-  const sourceMap = {format:"tw2gd/source-map-1",readability,actors:[]};
+  const sourceMap = {format:"tw2gd/source-map-2",source:source.sourceHash,readability,actors:[]};
   const ir = { ...source.ir, errors: [...source.ir.errors] };
   const files = new Map();
   const targets = ir.targets.slice().sort((a, b) => Number(b.stage) - Number(a.stage));
@@ -151,7 +152,12 @@ async function emit(source, options = {}) {
       files.set('operator-review.md',reviewMarkdown(report));
     }
   }
-  if(readability.sourceMap)files.set('source-map.json',JSON.stringify(sourceMap,null,2)+'\n');
+  if(readability.sourceMap) {
+    files.set('source-map.json',JSON.stringify(sourceMap,null,2)+'\n');
+    files.set('effects.json',JSON.stringify({format:'tw2gd/effects-1',source:source.sourceHash,
+      model:'trace-1 fields; unresolved effects are not replayable',
+      targets:targets.map(t=>t.name),entries:analyzeEffects(ir)},null,2)+'\n');
+  }
   files.set('main.tscn', [...resources, '', ...nodes, ''].join('\n'));
   for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd', 'collision.gd', 's_math.gd', 'costume_library.gd'])
     files.set(file, await fs.readFile(path.join(__dirname, '../runtime', file)));
