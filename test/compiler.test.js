@@ -4,7 +4,9 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { compile, writeProject } = require('../src/cli');
-const { demo, edit, trace, replay } = require('./helpers');
+const { demo, edit } = require('./helpers');
+const { record } = require('../src/lab/record');
+const { replay } = require('../src/lab/godot');
 
 test('real TW lowering including mutation, scopes, variant and block provenance', async () => {
   const { ir, files } = await compile(await demo());
@@ -79,20 +81,23 @@ test('negative half, list snapshots, warp and non-warp loops agree at yield boun
               inputs: { NUM: [1, [4, '-1.5']] },
             };
           });
-    const expected = await trace(buffer);
+    const events = record(buffer, 'start');
+    const expected = events.filter((e) => e[1] === 'step');
+    assert.equal(events.length, 62);
+    assert.deepEqual(events[0].slice(0, 4), [0, 'enter', 'Wadvance %s', [12]]);
+    assert.equal(events[0][4][0].variables['score-id'], 0);
+    assert.equal(events[1][4][0].variables['score-id'], 1);
     for (const simplify of [true, false]) {
-      const result = await compile(buffer, { simplify });
+      const result = await compile(buffer, { simplify, probe: simplify });
       assert.deepEqual(result.ir.errors, []);
       const out = path.join(temp, variant + String(simplify));
       await writeProject(out, result);
       await assert.rejects(writeProject(out, result), { code: 'EEXIST' });
       assert.equal(expected.length, 21);
-      assert.equal(expected.at(-1)[1][1].y, 40);
-      if (variant === 'lists') assert.equal(expected.at(-1)[1][1].variables.history[0], -1);
+      assert.equal(expected.at(-1)[4][1].y, 40);
+      if (variant === 'lists') assert.equal(expected.at(-1)[4][1].variables.history[0], -1);
       const actual = replay(out, expected.length);
-      assert.equal(actual.length, expected.length);
-      for (const [i, frame] of expected.entries())
-        assert.deepEqual(actual[i], frame, 'first divergence at step ' + i);
+      assert.deepEqual(actual, simplify ? events : expected);
     }
   }
 });

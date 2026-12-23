@@ -2,6 +2,8 @@
 
 将 Scratch 3 的 `.sb3` 工程通过 **TurboWarp IR** 编译成可编辑的 Godot 4 场景和 GDScript。当前为原生积木子集的实验实现。生成后的工程可以脱离 Node.js 和 Scratch VM 运行。
 
+[设计愿景、模块职责和分阶段验收标准](docs/architecture.md) · [自动调优实验](#自动调优实验)
+
 ## 快速运行
 
 开发环境使用 Node.js 24、npm 11 和 Godot 4.8。需要访问 npm 和 GitHub 的源码归档。请使用可信的本地 SB3。
@@ -63,4 +65,21 @@ godot --headless --path build/demo --fixed-fps 30 --quit-after 21 -- --trace
 
 [测试](test/compiler.test.js) 运行 TurboWarp 编译后的单线程样例，每次调用 `sequencer.stepThread` 直到下一次让出或结束。随后分别导入并运行基线和优化后的 Godot 工程，逐步比较两个角色的 x、y、变量和列表，报告首个分歧。测试还涵盖负半数取整、混合参数类型、循环引用和不支持的 Pen 节点。只对受控样例运行原始程序。
 
-下一步优先完善原生事件调度、过程边界的输入与副作用录制、反例回放和优化参数搜索。当前优化由静态规则决定。
+## 自动调优实验
+
+```sh
+npm run lab -- examples/demo.sb3 build/lab
+# 复用上一轮参考记录，无需重新运行原始 Scratch 脚本
+npm run lab -- examples/demo.sb3 build/replay build/lab/trace.json
+```
+
+该命令会执行可信项目，要求输出目录尚不存在。普通转换无需运行 lab。当前实验范围为单绿旗、能结束的脚本和同步自定义积木，具体支持范围见[验证契约](src/lab/contract.js)。
+
+| 产物 | 用途 |
+| --- | --- |
+| `trace.json` | 原版 TurboWarp 的过程实参、进出状态、每次让出与结束记录 |
+| `report.json` | 数值形参特化与常量循环简化的四种组合、验证结果和选中配置 |
+| `counterexample-*.json` | 仅在不一致时写出，保存首个不同事件的期望值和实际值 |
+| `project/` | 基线通过后生成的无过程探针工程，可直接用 Godot 打开 |
+
+当前只对通过参考轨迹的候选比较角色脚本大小，未测量性能。参数搜索范围与后续计划见[架构说明](docs/architecture.md)。

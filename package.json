@@ -11,11 +11,12 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js",
-    "demo": "node src/cli.js examples/demo.sb3 build/demo"
+    "demo": "node src/cli.js examples/demo.sb3 build/demo",
+    "lab": "node src/lab/run.js"
   },
   "dependencies": {
-    "scratch-vm": "https://codeload.github.com/TurboWarp/scratch-vm/tar.gz/1b700bf6530aa26466cf584ccba8069133bc53ab",
-    "@turbowarp/jszip": "^4.0.0"
+    "@turbowarp/jszip": "^4.0.0",
+    "scratch-vm": "https://codeload.github.com/TurboWarp/scratch-vm/tar.gz/1b700bf6530aa26466cf584ccba8069133bc53ab"
   },
   "overrides": {
     "scratch-parser": "https://codeload.github.com/TurboWarp/scratch-parser/tar.gz/25881142869a4a21b183a7955cae4ddde734b8e6"

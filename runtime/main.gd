@@ -22,7 +22,7 @@ func _observe() -> void:
 		var states := []
 		for actor in get_children():
 			states.append(actor.snapshot())
-		print("TW2GD ", JSON.stringify([frame, states]))
+		print("TW2GD ", JSON.stringify([frame, states], "", true, true))
 
 func wait_seconds(seconds: float) -> void:
 	var until := frame + maxi(1, ceili(seconds * Engine.physics_ticks_per_second))

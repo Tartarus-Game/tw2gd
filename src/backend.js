@@ -34,12 +34,12 @@ function bindings(target) {
   return new Map(target.vars.map((v) => [v.id, name(v.type === 'list' ? 'list_' : 'v_', v.name)]));
 }
 
-function actor(t, locals, globals, errors, simplify = true) {
+function actor(t, locals, globals, errors, profile, probe = false) {
   const lines = ['extends "res://actor.gd"', ''];
   const name = symbols();
   const procs = new Map(t.procedures.map((p) => [p.variant, { ...p, fn: name('proc_', p.name) }]));
   const flags = [];
-  const signatures = simplify ? numericParameters(t) : new Map();
+  const signatures = profile.numericParameters ? numericParameters(t) : new Map();
   let params, current, owner;
   function error(opcode, reason = 'Unsupported TurboWarp IR') {
     errors.push({ target: t.name, block: current, opcode, reason });
@@ -156,7 +156,7 @@ function actor(t, locals, globals, errors, simplify = true) {
           if (b.opcode === 'control.repeat') {
             const n = a.times;
             const direct =
-              simplify &&
+              profile.literalRepeat &&
               n.opcode === 'constant' &&
               (n.type & ~InputType.NUMBER_WHOLE) === 0 &&
               Number.isSafeInteger(n.inputs.value);
@@ -293,7 +293,15 @@ function actor(t, locals, globals, errors, simplify = true) {
       '',
       `func ${fn}(${params.map((p, i) => p + (signatures.get(s.variant)?.[i] ? ': float' : ': Variant')).join(', ')}) -> void:`,
     );
+    const capture = (kind) =>
+      lines.push(
+        '    clock.capture(' +
+          [quote(kind), quote(s.variant || s.id), '[' + params.join(', ') + ']'].join(', ') +
+          ')',
+      );
+    if (probe && s.variant) capture('enter');
     stack(s.body);
+    if (probe) capture(s.variant ? 'exit' : 'done');
   }
   lines.push(
     '',
