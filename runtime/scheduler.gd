@@ -1,0 +1,316 @@
+extends "res://main.gd"
+
+# Scratch threads are scheduled explicitly. A pending script is not a Godot
+# signal subscriber on every physics frame; only the scheduler may resume it.
+class ScriptThread extends RefCounted:
+	signal wake
+	var actor: Node
+	var site: String
+	var callback: Callable
+	var state := 0 # NEW 0, RUNNING 1, READY 2, TIME 3, JOIN 4, DONE 5
+	var stopped := false
+	var restarted := false
+	var deadline := 0
+	var waiting: Array = []
+	var fuel := 2000000
+
+var threads: Array = []
+var executable_actors: Array = []
+var current_thread: ScriptThread
+var redraw_requested := false
+var clone_count := 0
+var work_started := 0
+
+func _ready() -> void:
+	actors = get_children()
+	executable_actors = actors.duplicate()
+	for actor in actors:
+		actor.initialize()
+	for actor in _reverse_actors():
+		actor.green_flag()
+	run_frame()
+	_observe()
+
+func _physics_process(_delta: float) -> void:
+	frame += 1
+	tick.emit() # compatibility-only native engine callbacks (e.g. audio)
+	run_frame()
+	_observe()
+
+func _reverse_actors() -> Array:
+	var result := executable_actors.duplicate()
+	result.reverse()
+	return result
+
+func mark_redraw(force := false) -> void:
+	if force or DisplayServer.get_name() != "headless":
+		redraw_requested = true
+
+func enqueue(actor: Node, site: String, callback: Callable, restart: bool):
+	var job := ScriptThread.new()
+	job.actor = actor
+	job.site = site
+	job.callback = callback
+	for i in threads.size():
+		var previous: ScriptThread = threads[i]
+		if previous.actor == actor and previous.site == site:
+			if not restart:
+				if previous.state != 5: return null
+				continue
+			# TW replaces the thread at its existing index. A self-restarting
+			# thread continues its current synchronous slice until it yields.
+			previous.restarted = true
+			if previous != current_thread:
+				cancel_thread(previous)
+			threads[i] = job
+			return job
+	threads.append(job)
+	return job
+
+func _run_thread(job: ScriptThread) -> void:
+	await job.callback.call(job)
+	job.state = 5
+	job.waiting.clear()
+
+func active(job: ScriptThread) -> bool:
+	return job != null and job.state != 5 and not job.restarted and not job.stopped
+
+func _joined(job: ScriptThread) -> bool:
+	for other in job.waiting:
+		if active(other):
+			return false
+	return true
+
+func _step(job: ScriptThread) -> bool:
+	if not active(job):
+		return false
+	var old_state := job.state
+	if old_state == 3 and frame < job.deadline:
+		return false
+	if old_state == 4 and not _joined(job):
+		return false
+	if old_state == 1:
+		return false
+	current_thread = job
+	job.state = 1
+	job.fuel = 2000000
+	if old_state == 0:
+		_run_thread(job)
+	else:
+		job.wake.emit()
+	current_thread = null
+	return true
+
+func run_frame() -> void:
+	redraw_requested = false
+	for actor in _reverse_actors():
+		actor.poll_hats()
+	var started := Time.get_ticks_usec()
+	work_started = started
+	var rounds := 0
+	# Fixed logical tick, ordered sweeps. Real TW stops stepping once a
+	# redraw is requested or its 75%-of-frame work budget expires.
+	while not threads.is_empty():
+		var stepped := false
+		var sweep := threads
+		var i := 0
+		while i < sweep.size():
+			var job: ScriptThread = sweep[i]
+			stepped = _step(job) or stepped
+			i += 1
+		# stop-all replaces the VM thread array. The old iteration still
+		# finishes this sweep, and may enqueue new threads in the replacement.
+		if not is_same(sweep, threads):
+			for orphan in sweep:
+				if active(orphan):
+					cancel_thread(orphan)
+		threads = threads.filter(func(job): return active(job))
+		rounds += 1
+		if not stepped or redraw_requested or Time.get_ticks_usec() - started >= 25000 or rounds >= 10000:
+			break
+
+func yield_thread(job: ScriptThread) -> void:
+	if not active(job):
+		job.stopped = true
+		return
+	job.state = 2
+	await job.wake
+	if job.restarted:
+		job.stopped = true
+
+func wait_thread_seconds(job: ScriptThread, seconds: float, warp := false) -> void:
+	if not active(job):
+		job.stopped = true
+		return
+	if warp and seconds <= 0.0:
+		mark_redraw(true)
+		return
+	job.deadline = frame + maxi(1, ceili(seconds * Engine.physics_ticks_per_second))
+	job.state = 3
+	mark_redraw(true)
+	await job.wake
+	if job.restarted:
+		job.stopped = true
+
+func wait_threads(job: ScriptThread, others: Array) -> void:
+	job.waiting = others
+	if not active(job):
+		job.stopped = true
+		return
+	if _joined(job):
+		return
+	job.state = 4
+	await job.wake
+	job.waiting.clear()
+	if job.restarted:
+		job.stopped = true
+
+func consume_fuel(job: ScriptThread) -> bool:
+	job.fuel -= 1
+	if job.fuel >= 0:
+		return true
+	push_error("Synchronous Warp loop exceeded the safety instruction budget")
+	job.stopped = true
+	return false
+
+func cancel_thread(job: ScriptThread) -> void:
+	var previous := job.state
+	job.stopped = true
+	job.state = 5
+	# Unwind suspended GDScript continuations; generated code checks the
+	# cancellation immediately after every scheduler await.
+	if previous in [2,3,4] and job != current_thread:
+		job.wake.emit()
+	job.waiting.clear()
+
+func stop_others(actor: Node, except: ScriptThread = null) -> void:
+	for job in threads.duplicate():
+		if job.actor == actor and job != except:
+			cancel_thread(job)
+
+func stop_all(job: ScriptThread) -> void:
+	job.stopped = true
+	cancel_thread(job)
+	threads = []
+	for actor in actors.duplicate():
+		if actor.is_clone:
+			remove_clone(actor, null)
+		else:
+			actor.clear_effects()
+			actor.stop_audio()
+
+func broadcast_message(message: String) -> Array:
+	var jobs: Array = []
+	for actor in _reverse_actors():
+		jobs.append_array(actor.broadcast_hat(message.to_lower()))
+	return jobs
+
+func trigger_key(key: String) -> void:
+	for actor in _reverse_actors():
+		actor.key_hat(key)
+
+func backdrop_changed(name: String) -> Array:
+	var jobs: Array = []
+	for actor in _reverse_actors():
+		jobs.append_array(actor.backdrop_hat(name.to_lower()))
+	return jobs
+
+func create_clone(requester: Node, target_name: String) -> void:
+	if clone_count >= 300:
+		return
+	var source = requester if target_name == "_myself_" else null
+	if source == null:
+		for actor in actors:
+			if not actor.is_clone and actor.scratch_name == target_name:
+				source = actor
+				break
+	if source == null or source == actors[0]:
+		return
+	var copy = source.get_script().new()
+	add_child(copy)
+	actors.append(copy)
+	executable_actors.insert(executable_actors.find(source),copy)
+	clone_count += 1
+	copy.initialize()
+	copy.clone_from(source)
+	copy.is_clone = true
+	_sync_layers()
+	copy.clone_hat()
+	mark_redraw()
+
+func remove_clone(actor: Node, job) -> void:
+	if not actor.is_clone:
+		return
+	if job:
+		job.stopped = true
+	stop_others(actor)
+	actors.erase(actor)
+	executable_actors.erase(actor)
+	clone_count -= 1
+	actor.hide()
+	actor.stop_audio()
+	actor.queue_free()
+	_sync_layers()
+	mark_redraw()
+
+func _sync_layers() -> void:
+	var level := 0
+	for actor in executable_actors:
+		if actor != actors[0]:
+			actor.z_index = level
+			level += 1
+
+func move_layer(actor, front: bool) -> void:
+	if actor == actors[0]:
+		return
+	executable_actors.erase(actor)
+	if front:
+		executable_actors.append(actor)
+	else:
+		executable_actors.insert(1,actor)
+	_sync_layers()
+	mark_redraw()
+
+func move_layers(actor, count: float) -> void:
+	if actor == actors[0]:
+		return
+	var previous := executable_actors.find(actor)
+	executable_actors.erase(actor)
+	executable_actors.insert(clampi(previous+int(count),1,executable_actors.size()),actor)
+	_sync_layers()
+	mark_redraw()
+
+func warp_stuck() -> bool:
+	return Time.get_ticks_usec()-work_started > 500000
+
+func switch_backdrop(value: Variant) -> Array:
+	var stage = actors[0]
+	if value is String:
+		var found := false
+		for i in stage.outfits.size():
+			if value == stage.outfits[i][4]:
+				stage.costume = i
+				found = true
+				break
+		if not found:
+			if value == "next backdrop":
+				stage.costume = posmod(stage.costume+1,stage.outfits.size())
+			elif value == "previous backdrop":
+				stage.costume = posmod(stage.costume-1,stage.outfits.size())
+			elif value == "random backdrop":
+				if stage.outfits.size() > 1:
+					var random_index := randi_range(0,stage.outfits.size()-2)
+					stage.costume = random_index if random_index < stage.costume else random_index+1
+			else:
+				stage.switch_costume(value)
+	else:
+		stage.switch_costume(value)
+	stage.refresh()
+	mark_redraw()
+	return backdrop_changed(stage.outfits[stage.costume][4])
+
+func is_site_active(actor: Node, site: String) -> bool:
+	for job in threads:
+		if job.actor == actor and job.site == site and active(job):
+			return true
+	return false

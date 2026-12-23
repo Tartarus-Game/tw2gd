@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { planHotspots, managedSource, csproj } = require('./hotspots');
+const { needsScheduler } = require('./scheduling');
 const { normalizeWav } = require('./audio');
 const { resolveProfile } = require('./profiles');
 const { load, lower } = require('./frontend');
@@ -28,12 +29,13 @@ async function emit(source, options = {}) {
   const files = new Map();
   const targets = ir.targets.slice().sort((a, b) => Number(b.stage) - Number(a.stage));
   const globals = bindings(targets[0]);
+  const scheduled = needsScheduler(ir);
   const hot = options.csharpHotspots ? planHotspots(targets) : null;
   const names = symbols();
   const resources = [
     '[gd_scene format=3]',
     '',
-    '[ext_resource type="Script" path="res://main.gd" id="1"]',
+    '[ext_resource type="Script" path="res://' + (scheduled?'scheduler.gd':'main.gd') + '" id="1"]',
   ];
   const nodes = ['[node name="Project" type="Node"]', 'script = ExtResource("1")'];
   for (const [i, t] of targets.entries()) {
@@ -90,6 +92,7 @@ async function emit(source, options = {}) {
       profile,
       options.probe,
       hot?.perTarget.get(t),
+      scheduled,
     );
     files.set(stem + '.gd', script);
     resources.push(`[ext_resource type="Script" path="res://${stem}.gd" id="${i + 2}"]`);
@@ -104,6 +107,7 @@ async function emit(source, options = {}) {
   files.set('main.tscn', [...resources, '', ...nodes, ''].join('\n'));
   for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd'])
     files.set(file, await fs.readFile(path.join(__dirname, '../runtime', file)));
+  if (scheduled) files.set('scheduler.gd',await fs.readFile(path.join(__dirname,'../runtime/scheduler.gd')));
   if (options.probe) {
     const observer = await fs.readFile(path.join(__dirname, 'lab/observer.gd'), 'utf8');
     const main = files

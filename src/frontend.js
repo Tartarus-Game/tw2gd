@@ -77,6 +77,8 @@ function lower({ vm, data }) {
         scripts.push({
           event: hat.opcode,
           key: hat.fields?.KEY_OPTION?.value,
+          broadcast: hat.fields?.BROADCAST_OPTION?.value,
+          backdrop: hat.fields?.BACKDROP?.value,
           ...script(ir.entry),
         });
         for (const [key, proc] of Object.entries(ir.procedures)) {

@@ -71,3 +71,5 @@ flowchart TD
 原生视觉能力与标准工程语义独立推进，参见 [真实项目验证和性能路线](native-visuals.md)。
 
 数值热点的 C# 后端与复杂回归集见 [C# 热点与复杂项目](managed-and-complex-corpus.md)。
+
+原生事件调度与 99% 覆盖率目标的最新验证见 [原生调度与覆盖率](native-scheduler.md)。

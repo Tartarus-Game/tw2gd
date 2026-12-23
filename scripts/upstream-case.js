@@ -11,7 +11,28 @@ const Thread = require('scratch-vm/src/engine/thread');
 const root = path.dirname(require.resolve('scratch-vm/package.json'));
 const fixtures = path.join(root, 'test', 'fixtures');
 const execute = path.join(fixtures, 'execute');
+const scheduledFiles = new Set([
+  'forkphorus-broadcast-self-restart-delay.sb3',
+  'forkphorus-cannot-forceQueue-after-broadcast.sb3',
+  'forkphorus-preserve-order-after-stop-other-scripts.sb3',
+  'forkphorus-run-blocks-after-self-broadcast.sb3',
+  'forkphorus-scripts-run-after-stop-all.sb3',
+  'forkphorus-stop-other-scripts-in-sprite.sb3',
+  'tw-delete-clone.sb3',
+  'tw-restart-broadcast-threads.sb3',
+  'tw-gh-249-quicksort.sb3',
+  'tw-zombie-cube-escape-284516654.sb3',
+  'tw-stop-all.sb3',
+  'tw-forkphorus-515-wait-zero-seconds-in-warp-mode.sb3',
+  'tw-wait-until-condition-gh-277.sb3',
+  'tw-state-analysis-understands-stop-this-script.sb3',
+  'tw-gh-201-stop-script-does-not-reevaluate-arguments.sb3',
+  'tw-when-backdrop-switches-to-next-backdrop.sb3',
+  'tw-when-backdrop-switches-to-switch-backdrop-to.sb3',
+  'tw-broadcast-id-and-name-desync.sb3',
+]);
 const runFiles = new Set([
+  ...scheduledFiles,
   'tw-comparison-matrix-inline.sb3',
   'tw-comparison-matrix-runtime.sb3',
   'tw-list-search-and-get.sb3',
@@ -33,14 +54,25 @@ async function original(file) {
   try {
     if (data.extensions.length) throw Error('Unexpected extension in upstream assertion fixture');
     rt.on('SAY', (_t, _kind, message) => messages.push(String(message)));
+    const scheduled = scheduledFiles.has(path.basename(file));
+    let virtualFrame = 0;
+    if (scheduled) {
+      rt.updateCurrentMSecs = () => { rt.currentMSecs = Math.round(virtualFrame * 1000 / 30); };
+      rt.updateCurrentMSecs();
+    }
     vm.greenFlag();
     const active = rt.threads.slice();
     if (!active.every((t) => t.isCompiled)) throw Error('TW compiled oracle unavailable');
     for (let frame = 0; frame < 120; frame++) {
-      rt.currentMSecs = Math.round((frame * 1000) / 30);
-      for (const thread of active)
-        if (thread.status !== Thread.STATUS_DONE) rt.sequencer.stepThread(thread);
-      if (messages.includes('end')) break;
+      virtualFrame = frame;
+      if (scheduled) {
+        rt._step(); // includes newly scheduled broadcasts, clones and edge hats
+      } else {
+        rt.currentMSecs = Math.round((frame * 1000) / 30);
+        for (const thread of active)
+          if (thread.status !== Thread.STATUS_DONE) rt.sequencer.stepThread(thread);
+      }
+      if (!scheduled && messages.includes('end')) break;
     }
     process.stdout.write('\nTW2GD_REFERENCE ' + JSON.stringify(messages) + '\n');
   } finally {

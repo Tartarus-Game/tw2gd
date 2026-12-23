@@ -2,6 +2,8 @@ extends Sprite2D
 
 var stage
 var clock
+var is_clone := false
+var edge_states := {}
 var _moving_pair := false
 var scratch_x: float:
 	set(value):
@@ -11,6 +13,8 @@ var scratch_x: float:
 			pen_move(previous)
 		else:
 			scratch_x = value
+			if clock and visible:
+				clock.mark_redraw()
 var scratch_y: float:
 	set(value):
 		if pen_is_down and not _moving_pair:
@@ -19,6 +23,8 @@ var scratch_y: float:
 			pen_move(previous)
 		else:
 			scratch_y = value
+			if clock and visible:
+				clock.mark_redraw()
 var heading: float
 var size_percent: float
 var style: String
@@ -161,11 +167,8 @@ static func scratch_round(value: float) -> float:
 	var base := floorf(value)
 	return base + 1.0 if value - base >= 0.5 else base
 
-static func list_index(items: Array, index: Variant) -> int:
-	if index is String and index == "last":
-		return items.size() - 1
-	var i := floori(number(index)) - 1
-	return i if i >= 0 and i < items.size() else -1
+static func list_index(items: Array,index: Variant) -> int:
+	return list_position(items.size(),index)
 
 static func list_get(items: Array, index: Variant) -> Variant:
 	var i := list_index(items, index)
@@ -233,6 +236,10 @@ func set_effect(effect: String, value: float, relative := false) -> void:
 	if not effects.has(effect):
 		return
 	effects[effect] = (effects[effect] if relative else 0.0) + value
+	if effect == "ghost":
+		effects[effect] = clampf(effects[effect],0.0,100.0)
+	elif effect == "brightness":
+		effects[effect] = clampf(effects[effect],-100.0,100.0)
 	if not material:
 		var shader_material := ShaderMaterial.new()
 		shader_material.shader = EFFECT_SHADER
@@ -292,7 +299,10 @@ func update_pen_color() -> void:
 		1.0 - float(pen_params.transparency)/100.0)
 
 func pen_move(previous: Vector2) -> void:
+	if clock and visible:
+		clock.mark_redraw()
 	if pen_is_down:
+		clock.mark_redraw(true)
 		clock.get_pen().stroke(previous * Vector2(1,-1), Vector2(scratch_x,-scratch_y), pen_diameter, pen_ink)
 
 func pen_down() -> void:
@@ -304,6 +314,7 @@ func pen_up() -> void:
 
 func pen_clear() -> void:
 	clock.get_pen().clear_ink()
+	clock.mark_redraw(true)
 
 func pen_size(value: float, relative := false) -> void:
 	pen_diameter = clampf(value + (pen_diameter if relative else 0.0), 1.0, 1200.0)
@@ -351,6 +362,7 @@ func pen_legacy(value: float, hue: bool, relative: bool) -> void:
 func pen_stamp() -> void:
 	refresh()
 	clock.get_pen().stamp(self)
+	clock.mark_redraw(true)
 
 var scratch_name := ""
 var audio_library: Array = []
@@ -465,3 +477,122 @@ static func scratch_mod(left: float, right: float) -> float:
 
 static func exact_float(bits: String) -> float:
 	return bits.hex_decode().decode_double(0)
+
+func copy_actor_state(other) -> void:
+	pen_is_down = false
+	set_xy(other.scratch_x,other.scratch_y)
+	heading = other.heading
+	size_percent = other.size_percent
+	style = other.style
+	visible = other.visible
+	costume = other.costume
+	sound_volume = other.sound_volume
+	clear_effects()
+	for effect in other.effects:
+		if other.effects[effect] != 0.0:
+			set_effect(effect,other.effects[effect])
+	pen_params = other.pen_params.duplicate(true)
+	pen_ink = other.pen_ink
+	pen_diameter = other.pen_diameter
+	pen_shade = other.pen_shade
+	pen_is_down = other.pen_is_down
+	edge_states = other.edge_states.duplicate()
+	refresh()
+
+func stop_audio() -> void:
+	for child in get_children():
+		if child is AudioStreamPlayer:
+			child.stop()
+			child.queue_free()
+
+static func scratch_tan(angle: float) -> float:
+	var wrapped := fmod(angle, 360.0)
+	if wrapped == 90.0 or wrapped == -270.0:
+		return INF
+	if wrapped == -90.0 or wrapped == 270.0:
+		return -INF
+	return scratch_round(tan(PI * wrapped / 180.0) * 1.0e10) / 1.0e10
+
+static func utf16_length(text: String) -> int:
+	return text.to_utf16_buffer().size() / 2
+
+static func letter_of(index: float, text: String) -> String:
+	if not is_finite(index):
+		return ""
+	var i := int(index) - 1
+	if i < 0:
+		return ""
+	for c in text:
+		if c.unicode_at(0) > 0xffff:
+			if i < 2:
+				push_error("Scratch UTF-16 lone surrogate cannot be represented by a Godot String")
+				return ""
+			i -= 2
+		else:
+			if i == 0:
+				return c
+			i -= 1
+	return ""
+
+static func list_contents(items: Array) -> String:
+	var texts := PackedStringArray()
+	var one_character := true
+	for item in items:
+		var text := text_of(item)
+		texts.append(text)
+		one_character = one_character and utf16_length(text) == 1
+	return ("" if one_character else " ").join(texts)
+
+static func list_insert(items: Array,index: Variant,value: Variant) -> void:
+	var i := list_position(items.size()+1,index)
+	if i >= 0:
+		items.insert(i,value)
+
+static func list_position(length: int,index: Variant) -> int:
+	if index is String:
+		if index == "last":
+			return length - 1
+		if index == "random" or index == "any":
+			return randi_range(0,length-1) if length>0 else -1
+	var n := number(index)
+	if not is_finite(n) or n < 1.0 or n >= float(length)+1.0:
+		return -1
+	return floori(n)-1
+
+func find_original_actor(name_value: String):
+	if name_value == "_stage_":
+		return stage
+	for actor in clock.actors:
+		if actor != stage and not actor.is_clone and actor.scratch_name == name_value:
+			return actor
+	return null
+
+func read_of(object_name: String, property: String) -> Variant:
+	var actor = find_original_actor(object_name)
+	if actor == null:
+		return 0.0
+	if property == "volume":
+		return actor.sound_volume
+	if actor == stage:
+		match property:
+			"background #", "backdrop #":
+				return float(actor.costume+1)
+			"backdrop name":
+				return actor.outfits[actor.costume][4]
+	else:
+		match property:
+			"x position": return actor.scratch_x
+			"y position": return actor.scratch_y
+			"direction": return actor.heading
+			"size": return actor.size_percent
+			"costume #": return float(actor.costume+1)
+			"costume name": return actor.outfits[actor.costume][4]
+	return actor.scalar_by_name(property)
+
+func distance_to_target(target_name: String) -> float:
+	if self == stage:
+		return 10000.0
+	var destination = target_position(target_name)
+	if destination is Vector2:
+		return Vector2(scratch_x,scratch_y).distance_to(destination)
+	return 10000.0

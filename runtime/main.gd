@@ -43,6 +43,9 @@ func _observe() -> void:
 		if pen:
 			pen.trace_events.clear()
 
+func mark_redraw(_force := false) -> void:
+	pass
+
 func get_pen():
 	if not pen:
 		pen = preload("res://pen_canvas.gd").new()
@@ -73,6 +76,7 @@ func wait_seconds(seconds: float) -> void:
 
 var keys_down := {}
 var timer_start := 0
+var loudness := -1.0
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
@@ -93,3 +97,16 @@ func _input(event: InputEvent) -> void:
 					clicked = actor
 		if clicked:
 			clicked.click_hat()
+		else:
+			actors[0].click_hat()
+
+func move_layers(actor, count: float) -> void:
+	if actor == actors[0]:
+		return
+	var sprites := actors.slice(1)
+	sprites.sort_custom(func(a,b): return a.z_index < b.z_index)
+	var previous := sprites.find(actor)
+	sprites.erase(actor)
+	sprites.insert(clampi(previous+int(count),0,sprites.size()),actor)
+	for i in sprites.size():
+		sprites[i].z_index = i

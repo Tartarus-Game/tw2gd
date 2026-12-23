@@ -41,13 +41,14 @@ function bindings(target) {
   return new Map(target.vars.map((v) => [v.id, name(v.type === 'list' ? 'list_' : 'v_', v.name)]));
 }
 
-function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map()) {
+function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map(), scheduled = false) {
   const lines = ['extends "res://actor.gd"', ''];
   const name = symbols();
   const procs = new Map(t.procedures.map((p) => [p.variant, { ...p, fn: name('proc_', p.name) }]));
   const flags = [],
     keyHats = [],
-    clickHats = [];
+    clickHats = [],
+    broadcastHats = [], cloneHats = [], backdropHats = [], edgeHats = [];
   const signatures = profile.numericParameters ? numericParameters(t) : new Map();
   let params, current, owner;
   function error(opcode, reason = 'Unsupported TurboWarp IR') {
@@ -100,6 +101,49 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         return `text_of(${expr(a.target)})`;
       case 'cast.toBoolean':
         return `truth(${expr(a.target)})`;
+      case 'op.sin':
+        return `scratch_round(sin(PI * ${expr(a.value)} / 180.0) * 1.0e10) / 1.0e10`;
+      case 'op.cos':
+        return `scratch_round(cos(PI * ${expr(a.value)} / 180.0) * 1.0e10) / 1.0e10`;
+      case 'op.tan':
+        return `scratch_tan(${expr(a.value)})`;
+      case 'op.asin': case 'op.acos': case 'op.atan':
+        return `(${op.slice(3)}(${expr(a.value)}) * 180.0 / PI)`;
+      case 'op.ln':
+        return `log(${expr(a.value)})`;
+      case 'op.log':
+        return `(log(${expr(a.value)}) / log(10.0))`;
+      case 'op.e^':
+        return `exp(${expr(a.value)})`;
+      case 'op.10^':
+        return `pow(10.0, ${expr(a.value)})`;
+      case 'op.letterOf':
+        return `letter_of(${expr(a.letter)}, ${expr(a.string)})`;
+      case 'list.contents':
+        return `list_contents(${ref(a.list)})`;
+      case 'compat':
+        if (a.opcode === 'event_whengreaterthan') {
+          const menu = a.fields.WHENGREATERTHANMENU;
+          const threshold = expr(a.inputs.VALUE);
+          if (menu === 'TIMER') return `(float(clock.frame - clock.timer_start) / Engine.physics_ticks_per_second > number(${threshold}))`;
+          if (menu === 'LOUDNESS') return error(a.opcode, 'Microphone loudness input not implemented');
+        }
+        return error(a.opcode || op);
+      case 'sensing.distance':
+        return `distance_to_target(${expr(a.target)})`;
+      case 'sensing.of.backdropNumber': return 'float(stage.costume + 1)';
+      case 'sensing.of.backdropName': return 'stage.outfits[stage.costume][4]';
+      case 'sensing.of':
+      case 'sensing.of.var':
+      case 'sensing.of.volume':
+        return `read_of(${expr(a.object)}, ${literal(a.property)})`;
+      case 'sensing.of.x': case 'sensing.of.y':
+      case 'sensing.of.direction': case 'sensing.of.size':
+      case 'sensing.of.costumeNumber': case 'sensing.of.costumeName': {
+        const prop={'sensing.of.x':'x position','sensing.of.y':'y position','sensing.of.direction':'direction',
+          'sensing.of.size':'size','sensing.of.costumeNumber':'costume #','sensing.of.costumeName':'costume name'}[op];
+        return `read_of(${expr(a.object)}, ${literal(prop)})`;
+      }
       case 'op.random':
         return `scratch_random(${expr(a.low)}, ${expr(a.high)}, ${a.useInts}, ${a.useFloats})`;
       case 'op.mod':
@@ -107,7 +151,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       case 'op.not':
         return `(not (${expr(a.operand)}))`;
       case 'op.length':
-        return `float(${expr(a.string)}.length())`;
+        return `float(utf16_length(${expr(a.string)}))`;
       case 'op.contains':
         return `(${expr(a.contains)}.to_lower() in ${expr(a.string)}.to_lower())`;
       case 'list.get':
@@ -137,16 +181,19 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       case 'looks.size':
         return 'size_percent';
       case 'looks.costumeNumber':
-      case 'looks.backdropNumber':
         return 'float(costume + 1)';
+      case 'looks.backdropNumber':
+        return 'float(stage.costume + 1)';
       case 'looks.costumeName':
-      case 'looks.backdropName':
         return 'outfits[costume][4]';
+      case 'looks.backdropName':
+        return 'stage.outfits[stage.costume][4]';
       default:
         return error(a.opcode || op);
     }
   }
   function stack(blocks, depth = 1) {
+    const yieldCode = scheduled ? 'await clock.yield_thread(_ctx)' : 'await clock.tick';
     const indent = '    '.repeat(depth);
     const emit = (s) => lines.push(indent + s);
     if (!blocks.length) emit('pass');
@@ -166,32 +213,73 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         case 'control.while': {
           if (b.opcode === 'control.repeat') {
             const n = a.times;
-            const direct =
-              profile.literalRepeat &&
-              n.opcode === 'constant' &&
-              (n.type & ~InputType.NUMBER_WHOLE) === 0 &&
-              Number.isSafeInteger(n.inputs.value);
+            const direct = profile.literalRepeat && n.opcode === 'constant' &&
+              (n.type & ~InputType.NUMBER_WHOLE) === 0 && Number.isSafeInteger(n.inputs.value);
             const count = direct ? String(n.inputs.value) : `int(scratch_round(${expr(n)}))`;
             emit(`for _i${depth} in range(${count}):`);
           } else {
-            if (!b.yields || a.warpTimer)
+            if (!scheduled && (!b.yields || a.warpTimer))
               error(b.opcode, 'Unbounded warp loop needs a scheduler budget');
             emit(`while ${expr(a.condition)}:`);
           }
+          if (scheduled && owner.warp) emit('    if not clock.consume_fuel(_ctx): return');
           stack(a.do.blocks, depth + 1);
-          if (b.yields) emit('    await clock.tick');
+          if (scheduled && owner.warp && a.warpTimer) {
+            emit('    if clock.warp_stuck():');
+            emit('        '+yieldCode);
+            emit('        if _ctx.stopped: return');
+          } else if (scheduled ? !owner.warp : b.yields) {
+            emit('    '+yieldCode);
+            if (scheduled) emit('    if _ctx.stopped: return');
+          }
+          break;
+        }
+        case 'control.for': {
+          const loop = name('loop_', 'index');
+          emit(`var ${loop} := 0`);
+          emit(`while ${loop} < ${expr(a.count)}:`);
+          emit(`    ${loop} += 1`);
+          emit(`    ${ref(a.variable)} = float(${loop})`);
+          if (!b.yields) emit('    if not clock.consume_fuel(_ctx): return');
+          stack(a.do.blocks,depth+1);
+          if (b.yields) { emit('    '+yieldCode); emit('    if _ctx.stopped: return'); }
           break;
         }
         case 'control.wait':
-          emit(`await clock.wait_seconds(${expr(a.seconds)})`);
+          emit(scheduled ? `await clock.wait_thread_seconds(_ctx, ${expr(a.seconds)}, ${owner.warp})` : `await clock.wait_seconds(${expr(a.seconds)})`);
+          if (scheduled) emit('if _ctx.stopped: return');
           break;
         case 'control.waitUntil':
           emit(`while not (${expr(a.condition)}):`);
-          emit('    await clock.tick');
+          emit('    '+yieldCode);
+          if (scheduled) emit('    if _ctx.stopped: return');
           break;
         case 'control.stopScript':
-          if (owner.variant) error(b.opcode, 'Stopping a caller from a procedure is unsupported');
-          else emit('return');
+          // TurboWarp stop-this-script normally returns from a custom
+          // command (not its calling script). At a hat it retires the thread.
+          emit('return');
+          break;
+        case 'control.stopAll':
+          emit('clock.stop_all(_ctx)');
+          emit('return');
+          break;
+        case 'control.stopOthers':
+          emit('clock.stop_others(self, _ctx)');
+          break;
+        case 'event.broadcast':
+          emit(`clock.broadcast_message(${expr(a.broadcast)})`);
+          break;
+        case 'event.broadcastAndWait':
+          emit(`await clock.wait_threads(_ctx, clock.broadcast_message(${expr(a.broadcast)}))`);
+          emit('if _ctx.stopped: return');
+          break;
+        case 'control.createClone':
+          emit(`clock.create_clone(self,${expr(a.target)})`);
+          break;
+        case 'control.deleteClone':
+          emit('if is_clone:');
+          emit('    clock.remove_clone(self, _ctx)');
+          emit('    return');
           break;
         case 'procedures.call': {
           const p = procs.get(a.variant);
@@ -199,8 +287,10 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
             error(b.opcode, 'Missing ' + a.variant);
             break;
           }
-          if (b.yields) error(b.opcode, 'Recursive non-warp call');
-          emit(`${p.yields ? 'await ' : ''}${p.fn}(${a.arguments.map(expr).join(', ')})`);
+          if (b.yields && !scheduled) error(b.opcode, 'Recursive non-warp call');
+          const inputs = [...(scheduled?['_ctx']:[]), ...a.arguments.map(expr)];
+          emit(`${p.yields ? 'await ' : ''}${p.fn}(${inputs.join(', ')})`);
+          if (scheduled) emit('if _ctx.stopped: return');
           break;
         }
         case 'var.set':
@@ -214,6 +304,9 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           break;
         case 'list.delete':
           emit(`list_delete(${ref(a.list)}, ${expr(a.index)})`);
+          break;
+        case 'list.instert':
+          emit(`list_insert(${ref(a.list)}, ${expr(a.index)}, ${expr(a.item)})`);
           break;
         case 'list.replace':
           emit(`list_replace(${ref(a.list)}, ${expr(a.index)}, ${expr(a.item)})`);
@@ -240,6 +333,16 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         case 'motion.ifOnEdgeBounce':
           emit('bounce_at_edge()');
           break;
+        case 'looks.forwardLayers':
+        case 'looks.backwardLayers':
+          emit(`clock.move_layers(self, ${b.opcode==='looks.backwardLayers'?'-':''}${expr(a.layers)})`);
+          break;
+        case 'looks.switchBackdrop':
+          emit(`clock.switch_backdrop(${expr(a.backdrop)})`);
+          break;
+        case 'looks.nextBackdrop':
+          emit('clock.switch_backdrop("next backdrop")');
+          break;
         case 'looks.goToFront':
         case 'looks.goToBack':
           emit(`clock.move_layer(self, ${b.opcode === 'looks.goToFront'})`);
@@ -250,6 +353,12 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           if (a.opcode === 'motion_goto') emit(`go_to_target(${expr(inputs.TO)})`);
           else if (a.opcode === 'motion_pointtowards')
             emit(`point_towards(${expr(inputs.TOWARDS)})`);
+          else if (a.opcode === 'looks_switchbackdroptoandwait') {
+            if (scheduled) {
+              emit(`await clock.wait_threads(_ctx, clock.switch_backdrop(${expr(inputs.BACKDROP)}))`);
+              emit('if _ctx.stopped: return');
+            } else error(a.opcode);
+          }
           else if (a.opcode === 'sound_play' || a.opcode === 'sound_playuntildone')
             emit(
               `${a.opcode === 'sound_playuntildone' ? 'await ' : ''}play_sound(${expr(inputs.SOUND_MENU)}, ${a.opcode === 'sound_playuntildone'})`,
@@ -350,6 +459,10 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     );
     lines.push(`    sound_volume = ${literal(t.volume ?? 100)}`);
   }
+  lines.push('', 'func scalar_by_name(label: String) -> Variant:');
+  for (const v of t.vars.filter(v=>v.type===''))
+    lines.push(`    if label == ${literal(v.name)}: return ${locals.get(v.id)}`);
+  lines.push('    return stage.scalar_by_name(label)' .replace('stage.scalar_by_name(label)',t.stage?'0.0':'stage.scalar_by_name(label)'),'');
   const vars = t.vars.map((v) => quote(v.id) + ': ' + locals.get(v.id));
   lines.push(
     '',
@@ -377,7 +490,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       if (p.yields) continue;
       lines.push(
         '    if variant == ' + quote(p.variant) + ':',
-        '        ' + p.fn + '(' + p.args.map((_, i) => 'args[' + i + ']').join(', ') + ')',
+        '        ' + p.fn + '(' + [...(scheduled?['null']:[]), ...p.args.map((_, i) => 'args[' + i + ']')].join(', ') + ')',
         '        return',
       );
     }
@@ -390,13 +503,27 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     if (!s.variant) {
       if (s.event === 'event_whenflagclicked') {
         fn = name('on_', 'green_flag');
-        flags.push(fn);
+        flags.push([s.id,fn]);
       } else if (s.event === 'event_whenkeypressed') {
         fn = name('on_key_', s.key || 'any');
-        keyHats.push([s.key || 'any', fn]);
-      } else if (s.event === 'event_whenthisspriteclicked') {
+        keyHats.push([s.key || 'any', s.id, fn]);
+      } else if (s.event === 'event_whenthisspriteclicked' || s.event === 'event_whenstageclicked') {
         fn = name('on_', 'clicked');
-        clickHats.push(fn);
+        clickHats.push([s.id,fn]);
+      } else if (scheduled && s.event === 'event_whenbroadcastreceived') {
+        fn = name('on_broadcast_', s.broadcast || 'message');
+        broadcastHats.push([s.broadcast || '',s.id,fn]);
+      } else if (scheduled && s.event === 'control_start_as_clone') {
+        fn = name('on_', 'clone');
+        cloneHats.push([s.id,fn]);
+      } else if (scheduled && s.event === 'event_whengreaterthan') {
+        fn = name('on_', 'edge');
+        const predicate = s.body[0];
+        if (predicate?.opcode !== 'hat.edge') error(s.event, 'Missing edge predicate');
+        else edgeHats.push([s.id,fn,expr(predicate.inputs.condition)]);
+      } else if (scheduled && s.event === 'event_whenbackdropswitchesto') {
+        fn = name('on_backdrop_', s.backdrop || 'backdrop');
+        backdropHats.push([s.backdrop || '',s.id,fn]);
       } else {
         error(s.event, 'Unsupported entry point');
         fn = name('on_', 'unsupported');
@@ -406,7 +533,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     params = s.args.map((a) => argName('arg_', a));
     lines.push(
       '',
-      `func ${fn}(${params.map((p, i) => p + (signatures.get(s.variant)?.[i] ? ': float' : ': Variant')).join(', ')}) -> void:`,
+      `func ${fn}(${[...(scheduled?['_ctx']:[]),...params.map((p, i) => p + (signatures.get(s.variant)?.[i] ? ': float' : ': Variant'))].join(', ')}) -> void:`,
     );
     const capture = (kind) =>
       lines.push(
@@ -433,25 +560,46 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       }
       lines.push('        return', '    clock.hot_fallbacks += 1');
     }
-    stack(s.body);
+    stack(s.event === 'event_whengreaterthan' && scheduled ? s.body.slice(1) : s.body);
     if (probe) capture(s.variant ? 'exit' : 'done');
   }
-  lines.push(
-    '',
-    'func green_flag() -> void:',
-    ...(flags.length ? flags.map((f) => '    ' + f + '()') : ['    pass']),
-    '',
-  );
+  const callHat = (site,fn,restart) => scheduled ?
+    `clock.enqueue(self, ${quote(site)}, Callable(self,${quote(fn)}), ${restart})` : `${fn}()`;
+  lines.push('', 'func green_flag() -> void:',
+    ...(flags.length ? flags.map(([site,fn])=>'    '+callHat(site,fn,true)) : ['    pass']), '');
   lines.push('func key_hat(key: String) -> void:');
-  for (const [key, fn] of keyHats)
-    lines.push(`    if key == ${literal(key)} or ${literal(key)} == "any":`, `        ${fn}()`);
+  for (const [key,site,fn] of keyHats)
+    lines.push(`    if key == ${literal(key)} or ${literal(key)} == "any":`, '        '+callHat(site,fn,false));
   if (!keyHats.length) lines.push('    pass');
-  lines.push(
-    '',
-    'func click_hat() -> void:',
-    ...(clickHats.length ? clickHats.map((fn) => '    ' + fn + '()') : ['    pass']),
-    '',
-  );
+  lines.push('', 'func click_hat() -> void:',
+    ...(clickHats.length ? clickHats.map(([site,fn])=>'    '+callHat(site,fn,true)) : ['    pass']), '');
+  if (scheduled) {
+    for(const [kind,hats] of [['broadcast',broadcastHats],['backdrop',backdropHats]]){
+      lines.push(`func ${kind}_hat(message: String) -> Array:`,'    var jobs: Array = []');
+      for(const [match,site,fn] of hats)
+        lines.push(`    if message == ${literal(match.toLowerCase())}:`,
+          `        var job = ${callHat(site,fn,true)}`, '        if job != null: jobs.append(job)');
+      lines.push('    return jobs','');
+    }
+    lines.push('func poll_hats() -> void:');
+    for(const [site,fn,condition] of edgeHats){
+      lines.push(`    if not clock.is_site_active(self,${quote(site)}):`,
+        `        var rising: bool = ${condition}`,
+        `        if rising and not edge_states.get(${quote(site)},false):`,
+        '            '+callHat(site,fn,false),
+        `        edge_states[${quote(site)}] = rising`);
+    }
+    if(!edgeHats.length)lines.push('    pass');
+    lines.push('');
+    lines.push('func clone_hat() -> void:',
+      ...(cloneHats.length?cloneHats.map(([site,fn])=>'    '+callHat(site,fn,false)):['    pass']),'');
+    lines.push('func clone_from(other) -> void:','    copy_actor_state(other)');
+    for(const v of t.vars) {
+      const id=locals.get(v.id);
+      lines.push(`    ${id} = other.${id}${v.type==='list'?'.duplicate(true)':''}`);
+    }
+    lines.push('');
+  }
   return lines.join('\n');
 }
 module.exports = { actor, bindings, symbols };
