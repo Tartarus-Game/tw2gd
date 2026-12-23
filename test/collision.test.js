@@ -62,7 +62,7 @@ func _initialize():
   assert.equal(mismatches.length,0,JSON.stringify(mismatches));
 });
 
-test('Pen strokes and stamps track the remaining shader-edge differences against real WebGL',async t=>{
+test('Pen strokes and stamps match the expanded pinned software-WebGL reference',async t=>{
   const fixture=JSON.parse(await fs.readFile(path.join(__dirname,'fixtures/pen-collision.json'),'utf8'));
   const temp=await fs.mkdtemp(path.join(os.tmpdir(),'tw2gd-pen-collision-'));t.after(()=>fs.rm(temp,{recursive:true,force:true}));
   const out=path.join(temp,'project');await writeProject(out,await compile(await demo()));
@@ -122,11 +122,6 @@ func _initialize():
   const log=godot(out,'--script','res://pen-test.gd');
   const actual=JSON.parse(log.split('\n').find(l=>l.startsWith('TW2GD_COLLISION ')).slice('TW2GD_COLLISION '.length));
   const mismatches=fixture.cases.flatMap((c,i)=>c.expected.flatMap((v,k)=>v===actual[i][k]?[]:[{case:i,query:k,expected:v,actual:actual[i][k],input:c}]));
-  // These are known, explicitly measured edge/half-alpha differences of
-  // CPU rasterization versus the reference mediump WebGL pen shader.
-  // Do not claim all queries matched. Any change requires inspecting the
-  // mismatches; this regression prevents silently widening the tolerance.
-  const known=[[65,2,true,false],[72,2,true,false],[73,2,true,false],[77,2,true,false],[78,2,true,false],[124,2,false,true],[125,2,false,true],[131,2,false,true],[132,2,false,true]];
-  assert.deepEqual(mismatches.map(x=>[x.case,x.query,x.expected,x.actual]),known);
+  assert.equal(mismatches.length,0,JSON.stringify(mismatches));
   t.diagnostic(`${fixture.cases.length*fixture.colors.length-mismatches.length}/${fixture.cases.length*fixture.colors.length} reference results match; ${mismatches.length} tracked differences`);
 });

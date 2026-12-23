@@ -2,7 +2,7 @@
 // texture and actual isTouchingColor CPU readback; run with a local test
 // Chromium executable, optionally SwiftShader. No Internet assets used.
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
-const {chromium}=require('playwright');
+const {chromium}=require(process.env.TW2GD_ORACLE_DEPS?require('node:path').join(process.env.TW2GD_ORACLE_DEPS,'playwright'):'playwright');
 async function main(){
   const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'tw2gd-pen-oracle-'));
   await fs.copyFile(process.env.TW2GD_RENDER_BUNDLE,path.join(tmp,'render.js'));
@@ -34,6 +34,29 @@ async function main(){
           cases.push({stroke,stamp:!stroke,x,y,expected:colors.map(c=>r.isTouchingColor(tester,c))});
         }
         r.penClear(pen);r.updateDrawablePosition(tester,[0,0]);cases.push({clear:true,x:0,y:0,expected:colors.map(c=>r.isTouchingColor(tester,c))});
+      }
+      // Independent strip orientation, length, translation and fractional
+      // coordinates exercise the rasterizer's subpixel and triangle ties.
+      for (const stroke of [
+        {a:[-21,0],b:[19,0],size:1,color:[1,0,0,0.5]},
+        {a:[20,0],b:[-20,0],size:1,color:[1,0,0,0.5]},
+        {a:[-10,10],b:[10,10],size:1,color:[1,0,0,0.5]},
+        {a:[0,-20],b:[0,20],size:1,color:[1,0,0,0.5]},
+        {a:[0,20],b:[0,-20],size:1,color:[1,0,0,0.5]},
+        {a:[-20.25,0],b:[20.25,0],size:1,color:[1,0,0,0.5]},
+        {a:[0,-20.25],b:[0,20.25],size:1,color:[1,0,0,0.5]},
+        {a:[0,-20],b:[0,20],size:5,color:[1,0,0,1]},
+        {a:[-20,-3],b:[20,-3],size:7,color:[1,0,0,1]},
+      ]) {
+        r.penClear(pen);
+        r.penLine(pen,{diameter:stroke.size,color4f:stroke.color},...stroke.a,...stroke.b);
+        const vertical=stroke.a[0]===stroke.b[0];
+        const across=vertical?stroke.a[0]:stroke.a[1];
+        for(const distance of [-21,-20,-10,0,10,20,21])for(const offset of [-3,-1,1,3]){
+          const x=vertical?across+offset:distance,y=vertical?distance:across+offset;
+          r.updateDrawablePosition(tester,[x,y]);
+          cases.push({stroke,stamp:false,x,y,expected:colors.map(c=>r.isTouchingColor(tester,c))});
+        }
       }
       return {renderer:'5b4834d069f240ae8e10ae5488f0eb00722f05e8',colors,cases};
     });

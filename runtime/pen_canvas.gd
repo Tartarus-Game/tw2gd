@@ -201,6 +201,14 @@ func queue_cpu(command: Variant, area: Rect2) -> void:
 			if not cpu_pending.has(key): cpu_pending[key]=[]
 			cpu_pending[key].append(command)
 
+# The pinned software WebGL reference rasterizer places the line quad on a
+# 1/16-pixel subpixel grid. For an axis-aligned quad, interpolate the
+# shader's original longitudinal/perpendicular coordinates over those
+# snapped bounds. This keeps the antialiasing geometry rather than
+# changing the color comparison tolerance.
+static func raster_edge(value: float) -> float:
+	return roundf(value * 16.0) / 16.0
+
 func cpu_stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color, tile: Rect2i) -> void:
 	var offset:=0.5 if diameter==1.0 or diameter==3.0 else 0.0
 	var a:=start+Vector2(stage_width/2.0+offset,stage_height/2.0-offset)
@@ -208,17 +216,55 @@ func cpu_stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color, ti
 	var radius:=diameter*0.5+0.5
 	var delta:=b-a
 	var squared:=delta.length_squared()
+	var length:=sqrt(squared)
+	var horizontal:=a.y==b.y and a.x!=b.x
+	var vertical:=a.x==b.x and a.y!=b.y
+	var pixel_centered:=a.x-0.5==roundf(a.x-0.5) and a.y-0.5==roundf(a.y-0.5) and b.x-0.5==roundf(b.x-0.5) and b.y-0.5==roundf(b.y-0.5)
+	var expanded:=diameter*0.5+sqrt(2.0)
+	var along0:=0.0
+	var along1:=0.0
+	var across0:=0.0
+	var across1:=0.0
+	if horizontal or vertical:
+		var a_long:=a.x if horizontal else a.y
+		var b_long:=b.x if horizontal else b.y
+		var cross:=a.y if horizontal else a.x
+		along0=raster_edge(minf(a_long,b_long)-expanded)
+		along1=raster_edge(maxf(a_long,b_long)+expanded)
+		across0=raster_edge(cross-expanded)
+		across1=raster_edge(cross+expanded)
 	var low:=Vector2(minf(a.x,b.x),minf(a.y,b.y))-Vector2.ONE*radius
 	var high:=Vector2(maxf(a.x,b.x),maxf(a.y,b.y))+Vector2.ONE*radius
 	for y in range(maxi(tile.position.y,floori(low.y)),mini(tile.end.y,ceili(high.y)+1)):
 		for x in range(maxi(tile.position.x,floori(low.x)),mini(tile.end.x,ceili(high.x)+1)):
 			var point:=Vector2(x+0.5,y+0.5)
-			var closest:=a+delta*clampf((point-a).dot(delta)/squared,0,1) if squared>0 else a
-			var alpha:=clampf(radius-point.distance_to(closest),0,1)*ink.a
-			# A one-pixel line sits on pixel centers; the reference mediump
-			# shader samples exact half-alpha ties slightly below the midpoint.
+			var distance: float
+			if horizontal or vertical:
+				var long_pos:=point.x if horizontal else point.y
+				var cross_pos:=point.y if horizontal else point.x
+				var u:=(long_pos-along0)/(along1-along0)*(length+2.0*expanded)-expanded
+				var v:=(cross_pos-across0)/(across1-across0)*2.0*expanded-expanded
+				distance=Vector2(u-clampf(u,0.0,length),v).length()
+			else:
+				var closest:=a+delta*clampf((point-a).dot(delta)/squared,0,1) if squared>0 else a
+				distance=point.distance_to(closest)
+			var alpha:=clampf(radius-distance,0,1)*ink.a
+			# Exact half-alpha on a pixel-centered one-pixel line is sensitive
+			# to the reference SwiftShader triangle interpolation. The
+			# observed forward axis-aligned strip preserves the tie on its
+			# first triangle, and under-rounds it on the other. Reverse
+			# horizontal and reverse vertical strips have different
+			# interpolation orientation. Keep this as a software-renderer
+			# compatibility rule, not a relaxed color threshold.
 			if diameter==1.0 and alpha>0 and alpha<1:
-				alpha=maxf(0,alpha-0.0000001)
+				var preserve_tie:=false
+				if pixel_centered and distance<0.00001:
+					if horizontal and delta.x>0:
+						preserve_tie=point.x<(a.x+b.x)*0.5
+					elif vertical:
+						preserve_tie=delta.y>0 or point.y<(a.y+b.y)*0.5
+				if not preserve_tie:
+					alpha=maxf(0,alpha-0.0000001)
 			cpu_blend(x,y,Vector4i(Collision.byte(ink.r*alpha*255),Collision.byte(ink.g*alpha*255),Collision.byte(ink.b*alpha*255),Collision.byte(alpha*255)))
 
 func cpu_stamp(actor, tile: Rect2i) -> void:
