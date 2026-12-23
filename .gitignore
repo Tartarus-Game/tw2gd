@@ -1,0 +1,5 @@
+node_modules/
+build/
+.godot/
+*.gd.uid
+*.import
