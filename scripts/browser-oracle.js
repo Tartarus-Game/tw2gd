@@ -20,16 +20,17 @@ async function main(){
     await page.goto('file://'+path.join(dir,'index.html'));
     await page.locator('#source').setInputFiles(path.resolve(file));
     await page.exposeBinding('__saveFrame',async(_,row,rng)=>fs.appendFile(output,JSON.stringify({frame:row[0],state:row[1],rng})+'\n'));
-    const outcome=await page.evaluate(async({frames,input,initialSeed,forceCPU})=>{
+    const outcome=await page.evaluate(async({frames,input,initialSeed,forceCPU,epochMs})=>{
       const {VM,Render,Storage,AudioEngine,BitmapAdapter}=window.TW2GDOracle;
-      let seed=initialSeed>>>0,frame=0,number=0,pending=[];
+      let seed=initialSeed>>>0,frame=0,number=0,pending=[],clockFps=30;
+      globalThis.__tw2gdNow=()=>epochMs==null?Date.now():epochMs+Math.round(frame*1000/clockFps);
       globalThis.__tw2gdRandom=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;let value=seed/4294967296;pending.push([frame,number++,value]);return value;};
       const vm=new VM(),renderer=new Render(document.getElementById('stage'));
       if(forceCPU)renderer.setUseGpuMode(Render.UseGpuModes.ForceCPU);
       vm.attachRenderer(renderer);vm.attachStorage(new Storage());vm.attachV2BitmapAdapter(new BitmapAdapter());
       vm.attachAudioEngine(new AudioEngine());
       await vm.loadProject(await document.getElementById('source').files[0].arrayBuffer());
-      const rt=vm.runtime; const fps=rt.frameLoop.framerate;
+      const rt=vm.runtime; const fps=rt.frameLoop.framerate;clockFps=fps;
       rt.updateCurrentMSecs=()=>{rt.currentMSecs=Math.round(frame*1000/fps)};
       rt.updateCurrentMSecs();seed=initialSeed>>>0;number=0;pending=[];vm.greenFlag();
       for(frame=0;frame<frames;frame++){
@@ -41,8 +42,8 @@ async function main(){
         const state=rt.targets.map(t=>({name:t.getName(),state:{x:t.x,y:t.y,variables:Object.fromEntries(Object.entries(t.variables).filter(([,v])=>v.type===''||v.type==='list').map(([k,v])=>[k,structuredClone(v.value)]))},direction:t.direction,size:t.size,visible:t.visible,costume:t.currentCostume,effects:{...t.effects}}));
         await window.__saveFrame([frame,state],pending);pending=[];
       }
-      return {fps,width:rt.stageWidth,height:rt.stageHeight,hq:renderer.useHighQualityRender,runtimeOptions:rt.runtimeOptions,frames,randomDraws:number};
-    },{frames:Number(framesText),input,initialSeed:Number(seedText),forceCPU:process.env.TW2GD_ORACLE_FORCE_CPU==='1'});
+      return {fps,width:rt.stageWidth,height:rt.stageHeight,hq:renderer.useHighQualityRender,runtimeOptions:rt.runtimeOptions,frames,randomDraws:number,epochMs};
+    },{frames:Number(framesText),input,initialSeed:Number(seedText),forceCPU:process.env.TW2GD_ORACLE_FORCE_CPU==='1',epochMs:process.env.TW2GD_CLOCK_EPOCH_MS?Number(process.env.TW2GD_CLOCK_EPOCH_MS):null});
     console.log(JSON.stringify(outcome));
   }finally{await browser.close();await fs.rm(dir,{recursive:true,force:true});}
 }

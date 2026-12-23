@@ -15,7 +15,15 @@ esbuild.build({
     {name:'trace-random-input',setup(build){
       // These official runtime primitives supply random values to Scratch
       // blocks. Do not replace unrelated Math.random calls such as VM IDs.
-      build.onLoad({filter:/scratch-vm[\\/]src[\\/](compiler[\\/]jsexecute|blocks[\\/]scratch3_(operators|motion|looks)|util[\\/]cast)\.js$/},async args=>({contents:(await fs.readFile(args.path,'utf8')).replace(/Math\.random\(\)/g,'globalThis.__tw2gdRandom()'),loader:'js'}));
+      build.onLoad({filter:/scratch-vm[\\/]src[\\/](compiler[\\/](jsexecute|jsgen)|blocks[\\/]scratch3_(operators|motion|looks|sensing)|util[\\/]cast)\.js$/},async args=>{
+        let contents=(await fs.readFile(args.path,'utf8')).replace(/Math\.random\(\)/g,'globalThis.__tw2gdRandom()');
+        // Inject only the sensing reporter wall clock, not the scheduler's
+        // time budget or browser-wide Date implementation.
+        if(/jsexecute\.js$/.test(args.path))contents=contents.replace(/Date\.now\(\)/g,'globalThis.__tw2gdNow()');
+        if(/jsgen\.js$/.test(args.path))contents=contents.replace(/new Date\(\)\./g,'new Date(globalThis.__tw2gdNow()).');
+        if(/scratch3_sensing\.js$/.test(args.path))contents=contents.replace(/(const (?:date|today) = )new Date\(\)/g,'$1new Date(globalThis.__tw2gdNow())');
+        return {contents,loader:'js'};
+      });
     }},
     {name:'offline-native-fixtures-only',setup(build){
       // Project bytes come from the local SB3. Third-party extensions are

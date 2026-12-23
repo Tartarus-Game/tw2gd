@@ -1,5 +1,6 @@
 extends Sprite2D
 const Collision = preload("res://collision.gd")
+const sMath = preload("res://s_math.gd")
 var outfit_is_svg := false
 var collision_images := {}
 var collision_matrix_cache := PackedFloat32Array()
@@ -123,87 +124,25 @@ func switch_costume(value: Variant) -> void:
 # JavaScript Number conversion used by the pinned TurboWarp VM. Keep raw NaN
 # for comparisons; arithmetic casts alone replace it with zero.
 static func raw_number(value: Variant) -> float:
-	if not value is String:
-		return NAN if is_same(value,null) else float(value)
-	var text: String = value.strip_edges()
-	# JS trim includes the non-ASCII whitespace used by comparison fixtures.
-	var whitespace := [0x00a0,0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,0x2005,
-		0x2006,0x2007,0x2008,0x2009,0x200a,0x2028,0x2029,0x202f,0x205f,0x3000,0xfeff]
-	while not text.is_empty() and whitespace.has(text.unicode_at(0)):
-		text = text.substr(1).strip_edges()
-	while not text.is_empty() and whitespace.has(text.unicode_at(text.length()-1)):
-		text = text.substr(0,text.length()-1).strip_edges()
-	if text.is_empty():
-		return 0.0
-	if text == "Infinity" or text == "+Infinity":
-		return INF
-	if text == "-Infinity":
-		return -INF
-	if text.length() > 2 and text[0] == "0":
-		var base := {"x":16,"b":2,"o":8}.get(text[1].to_lower(),0) as int
-		if base > 0:
-			var result := 0.0
-			for i in range(2,text.length()):
-				var digit := "0123456789abcdef".find(text[i].to_lower())
-				if digit < 0 or digit >= base:
-					return NAN
-				result = result*base + digit
-			return result
-	return text.to_float() if text.is_valid_float() else NAN
+	return sMath.raw_number(value)
 
 static func number(value: Variant) -> float:
-	if value is float:
-		return 0.0 if is_nan(value) else value
-	if value is int:
-		return float(value)
-	var converted := raw_number(value)
-	return 0.0 if is_nan(converted) else converted
+	return sMath.number(value)
 
 static func truth(value: Variant) -> bool:
-	if value is String:
-		return value != "" and value != "0" and value.to_lower() != "false"
-	if value is float and is_nan(value):
-		return false
-	return bool(value)
+	return sMath.truth(value)
 
 static func text_of(value: Variant) -> String:
-	if is_same(value,null):
-		return "undefined"
-	if value is float:
-		if is_nan(value):
-			return "NaN"
-		if is_inf(value):
-			return "Infinity" if value > 0.0 else "-Infinity"
-		if absf(value) < 9.0e18 and value == floorf(value):
-			return str(int(value))
-	return str(value)
+	return sMath.text(value)
 
 static func not_actually_zero(value: Variant) -> bool:
-	if not value is String:
-		return false
-	for c in value:
-		if c == "\t" or c in "0123456789":
-			return false
-	return true
+	return sMath.not_actually_zero(value)
 
 static func compare(a: Variant, b: Variant) -> int:
-	var left := raw_number(a)
-	var right := raw_number(b)
-	if left == 0.0 and not_actually_zero(a):
-		left = NAN
-	elif right == 0.0 and not_actually_zero(b):
-		right = NAN
-	if is_nan(left) or is_nan(right):
-		var x := text_of(a).to_lower()
-		var y := text_of(b).to_lower()
-		return 0 if x == y else (-1 if x < y else 1)
-	return 0 if left == right else (-1 if left < right else 1)
+	return sMath.compare(a, b)
 
 static func scratch_round(value: float) -> float:
-	if value >= -0.5 and value < 0.0:
-		return -0.0
-	var base := floorf(value)
-	return base + 1.0 if value - base >= 0.5 else base
+	return sMath.round_value(value)
 
 func list_index(items: Array,index: Variant) -> int:
 	return list_position(items.size(),index)
@@ -556,12 +495,7 @@ func _exit_tree() -> void:
 			AudioServer.remove_bus(index)
 
 static func scratch_integer(value: Variant) -> bool:
-	if value is String:
-		return not value.contains(".")
-	if value is bool:
-		return true
-	var n := number(value)
-	return n == floorf(n)
+	return sMath.is_integer(value)
 
 func scratch_random(a: Variant, b: Variant, ints: bool, floats: bool) -> float:
 	var low := minf(number(a), number(b))
@@ -627,13 +561,10 @@ func bounce_at_edge() -> void:
 	set_xy(scratch_x + dx, scratch_y - dy)
 
 static func scratch_mod(left: float, right: float) -> float:
-	if right == 0.0 or is_inf(left) or is_nan(left) or is_nan(right):
-		return NAN
-	var remainder := fmod(left,right)
-	return remainder + right if remainder/right < 0.0 else remainder
+	return sMath.mod(left, right)
 
 static func exact_float(bits: String) -> float:
-	return bits.hex_decode().decode_double(0)
+	return sMath.exact_float(bits)
 
 func copy_actor_state(other) -> void:
 	_setup_complete=false
@@ -669,12 +600,7 @@ func stop_audio() -> void:
 			child.queue_free()
 
 static func scratch_tan(angle: float) -> float:
-	var wrapped := fmod(angle, 360.0)
-	if wrapped == 90.0 or wrapped == -270.0:
-		return INF
-	if wrapped == -90.0 or wrapped == 270.0:
-		return -INF
-	return scratch_round(tan(PI * wrapped / 180.0) * 1.0e10) / 1.0e10
+	return sMath.tan_deg(angle)
 
 static func utf16_length(text: String) -> int:
 	return text.to_utf16_buffer().size() / 2
@@ -764,12 +690,7 @@ func distance_to_target(target_name: String) -> float:
 
 # JS ToInt32: truncate toward zero, then wrap modulo 2^32 and sign extend.
 static func scratch_int32(value: Variant) -> float:
-	var n := raw_number(value)
-	if not is_finite(n) or n == 0.0:
-		return 0.0
-	var integral := floorf(n) if n > 0.0 else ceilf(n)
-	var wrapped := fposmod(integral,4294967296.0)
-	return wrapped - 4294967296.0 if wrapped >= 2147483648.0 else wrapped
+	return sMath.int32(value)
 
 func set_sound_volume(value: float, relative: bool) -> void:
 	sound_volume = clampf(value + (sound_volume if relative else 0.0),0.0,100.0)
@@ -777,8 +698,8 @@ func set_sound_volume(value: float, relative: bool) -> void:
 		if child is AudioStreamPlayer:
 			child.volume_db = linear_to_db(maxf(sound_volume / 100.0,0.00001))
 
-static func calendar_value(field: String) -> float:
-	var now := Time.get_datetime_dict_from_system()
+func calendar_value(field: String) -> float:
+	var now := Time.get_datetime_dict_from_unix_time(int(clock.unix_msec()/1000.0)) if is_finite(clock.replay_epoch_ms) else Time.get_datetime_dict_from_system()
 	if field == "dayofweek":
 		return float(now.weekday + 1)
 	if field == "date":
@@ -787,103 +708,149 @@ static func calendar_value(field: String) -> float:
 
 
 static func scratch_asin(value: float) -> float:
-	return NAN if absf(value)>1 else asin(value)*180.0/PI
+	return sMath.asin_deg(value)
 
 static func scratch_acos(value: float) -> float:
-	return NAN if absf(value)>1 else acos(value)*180.0/PI
+	return sMath.acos_deg(value)
 
 static func limit_precision(value: float) -> float:
-	var rounded:=scratch_round(value)
-	return rounded if absf(value-rounded)<1e-9 else value
+	return sMath.limit_precision(value)
 
 # Scratch degree trigonometry deliberately rounds at ten decimal places.
 static func scratch_sin(value: float) -> float:
-	return scratch_round(sin(PI * value / 180.0) * 1.0e10) / 1.0e10
+	return sMath.sin_deg(value)
 
 static func scratch_cos(value: float) -> float:
-	return scratch_round(cos(PI * value / 180.0) * 1.0e10) / 1.0e10
+	return sMath.cos_deg(value)
 
 # Explicit, composable Scratch arithmetic in otherwise ordinary GDScript.
 # These helpers retain coercion of strings and NaN at every block boundary.
 static func scratch_add(a: Variant, b: Variant) -> float:
-	return number(a) + number(b)
+	return sMath.add(a, b)
 
 static func scratch_subtract(a: Variant, b: Variant) -> float:
-	return number(a) - number(b)
+	return sMath.subtract(a, b)
 
 static func scratch_multiply(a: Variant, b: Variant) -> float:
-	return number(a) * number(b)
+	return sMath.multiply(a, b)
 
 static func scratch_divide(a: Variant, b: Variant) -> float:
-	return number(a) / number(b)
+	return sMath.divide(a, b)
 
 static func scratch_equal(a: Variant, b: Variant) -> bool:
-	return compare(a, b) == 0
+	return sMath.equal(a, b)
 
 static func scratch_less(a: Variant, b: Variant) -> bool:
-	return compare(a, b) < 0
+	return sMath.less(a, b)
 
 static func scratch_greater(a: Variant, b: Variant) -> bool:
-	return compare(a, b) > 0
+	return sMath.greater(a, b)
 
 # Counterexample-driven operator specialization. Probe returns the compatible
 # value and only observes the native candidate, so it does not change the
 # program under observation. Guarded emission can skip compatibility work
 # when the raw float operands satisfy Scratch's non-NaN numeric domain.
 static func compatible_operator(op: String, a: Variant, b: Variant) -> Variant:
-	match op:
-		"add": return scratch_add(a,b)
-		"subtract": return scratch_subtract(a,b)
-		"multiply": return scratch_multiply(a,b)
-		"divide": return scratch_divide(a,b)
-		"equal": return scratch_equal(a,b)
-		"less": return scratch_less(a,b)
-		"greater": return scratch_greater(a,b)
-	return null
+	return sMath.compatible_operator(op, a, b)
 
 static func native_candidate(op: String,a: Variant,b: Variant) -> Array:
-	# Avoid attempting invalid operand combinations or integer zero division
-	# in GDScript. These are rejected candidates, not exceptions in the game.
-	var arithmetic:=op in ["add","subtract","multiply","divide"]
-	var numeric: bool=(a is float or a is int) and (b is float or b is int)
-	var strings: bool=a is String and b is String
-	var booleans: bool=a is bool and b is bool and op=="equal"
-	if not numeric and not (strings and (not arithmetic or op=="add")) and not booleans:
-		return [false,null]
-	if op=="divide" and a is int and b is int and b==0:
-		return [false,null]
-	match op:
-		"add": return [true,a+b]
-		"subtract": return [true,a-b]
-		"multiply": return [true,a*b]
-		"divide": return [true,a/b]
-		"equal": return [true,a==b]
-		"less": return [true,a<b]
-		"greater": return [true,a>b]
-	return [false,null]
+	return sMath.native_candidate(op, a, b)
 
 static func equivalent_operator_result(expected: Variant, candidate: Variant) -> bool:
-	if typeof(expected)!=typeof(candidate):return false
-	if expected is float:
-		if is_nan(expected):return is_nan(candidate)
-		if expected==0.0 and candidate==0.0:return is_same(1.0/expected,1.0/candidate)
-	return is_same(expected,candidate)
+	return sMath.equivalent_result(expected, candidate)
 
 func probe_operator(site: String,op: String,a: Variant,b: Variant) -> Variant:
 	var expected=compatible_operator(op,a,b)
 	var trial:=native_candidate(op,a,b)
 	var result: String="invalid" if not trial[0] else ("match" if equivalent_operator_result(expected,trial[1]) else "diff")
-	clock.record_operator(site,result)
+	clock.record_operator(site,result,op,[a,b],expected,trial)
 	return expected
 
 static func native_operator(op: String,a: Variant,b: Variant) -> Variant:
-	if a is float and b is float and not is_nan(a) and not is_nan(b):
+	return sMath.native_operator(op, a, b)
+
+func compatible_function(op: String,args: Array) -> Variant:
+	var a: Variant=args[0]
+	match op:
+		"round": return scratch_round(a)
+		"sin": return scratch_sin(a)
+		"cos": return scratch_cos(a)
+		"tan": return scratch_tan(a)
+		"asin": return scratch_asin(a)
+		"acos": return scratch_acos(a)
+		"atan": return atan(a)*180.0/PI
+		"mod": return scratch_mod(a,args[1])
+		"length": return float(utf16_length(a))
+		"letter": return letter_of(a,args[1])
+		"list_get": return list_get(a,args[1])
+		"list_index": return float(list_find(a,args[1]))
+		"list_has": return list_find(a,args[1])>0
+	return null
+
+static func native_function_candidate(op: String,args: Array) -> Array:
+	var a: Variant=args[0]
+	if op in ["round","sin","cos","tan","asin","acos","atan","mod"]:
+		if not (a is float or a is int) or not is_finite(float(a)):
+			return [false,null,"native math domain requires finite number"]
+		if op in ["asin","acos"] and absf(a)>1.0:
+			return [false,null,"inverse trigonometric argument outside [-1,1]"]
 		match op:
-			"add": return a+b
-			"subtract": return a-b
-			"multiply": return a*b
-			"divide": return a/b
-			"equal": return a==b
-			"less": return a<b
-			"greater": return a>b
-	return compatible_operator(op,a,b)
+			"round": return [true,roundf(a)]
+			"sin": return [true,sin(deg_to_rad(a))]
+			"cos": return [true,cos(deg_to_rad(a))]
+			"tan": return [true,tan(deg_to_rad(a))]
+			"asin": return [true,rad_to_deg(asin(a))]
+			"acos": return [true,rad_to_deg(acos(a))]
+			"atan": return [true,rad_to_deg(atan(a))]
+			"mod":
+				var b: Variant=args[1]
+				if not (b is float or b is int) or not is_finite(float(b)) or b==0.0:
+					return [false,null,"native remainder divisor zero/non-finite"]
+				return [true,fmod(a,b)]
+	if op=="length":return [true,float(a.length())]
+	if op=="letter":
+		var text: String=args[1]
+		var n:=raw_number(a)
+		if not is_finite(n) or n<1 or n>=text.length()+1.0:
+			return [false,null,"native String.substr index outside code-point range"]
+		return [true,text.substr(int(n)-1,1)]
+	if op=="list_get":
+		var index: Variant=args[1]
+		var n:=raw_number(index)
+		if not is_finite(n) or n<1 or n>=a.size()+1.0:
+			return [false,null,"native Array index outside range or special Scratch index"]
+		return [true,a[floori(n)-1]]
+	if op=="list_index":return [true,float(a.find(args[1])+1)]
+	if op=="list_has":return [true,a.has(args[1])]
+	return [false,null,"unsupported native function candidate"]
+
+func probe_native_function(site: String,op: String,args: Array) -> Variant:
+	var expected=compatible_function(op,args)
+	var trial:=native_function_candidate(op,args)
+	var result: String="invalid" if not trial[0] else ("match" if equivalent_operator_result(expected,trial[1]) else "diff")
+	clock.record_operator(site,result,op,args,expected,trial)
+	return expected
+
+func native_function(op: String,args: Array) -> Variant:
+	var a: Variant=args[0]
+	# Use the Godot built-in only in domains where equivalence is proven
+	# for all possible inputs; trial profiles explore beyond this proof.
+	match op:
+		"round":
+			if a>=0 and is_finite(a):return roundf(a)
+		"mod":
+			var b: Variant=args[1]
+			if is_finite(a) and is_finite(b) and b!=0.0:
+				var remainder:=fmod(a,b)
+				if remainder/b>=0.0:return remainder
+		"length":
+			if a.to_utf16_buffer().size()==a.length()*2:return float(a.length())
+		"letter":
+			var text: String=args[1]
+			if text.to_utf16_buffer().size()==text.length()*2:
+				var n:=raw_number(a)
+				if is_finite(n) and n>=1 and n<text.length()+1.0:return text.substr(int(n)-1,1)
+		"list_get":
+			var n:=raw_number(args[1])
+			if is_finite(n) and n>=1 and n<a.size()+1.0:return a[floori(n)-1]
+	return compatible_function(op,args)

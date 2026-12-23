@@ -1,7 +1,8 @@
 const { InputType } = require('scratch-vm/src/compiler/enums');
 const { numericParameters, contextFreeProcedures, commandProcedures, numericArgumentUse } = require('./analysis');
-const {ops:operatorSymbols,names:operatorNames,operatorSites}=require('./operators');
-const { wrapLines } = require('./readability');
+const {specs:functionSpecs,foldDegrees}=require('./native-functions');
+const {ops:operatorSymbols,names:operatorNames,operatorSites,reviewId,operationDescription}=require('./operators');
+const { wrapLines, namespaceMath } = require('./readability');
 const quote = JSON.stringify;
 function literal(value) {
   if (Array.isArray(value)) return '[' + value.map(literal).join(', ') + ']';
@@ -58,8 +59,8 @@ function bindings(target, aliases) {
 function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map(), scheduled = false, readability = {}, metadata = {}, types = null, aliases = null, operators = {mode:'off',proven:new Set()}) {
   const lines = ['extends "res://actor.gd"', ''];
   const name = symbols();
-  const operatorMap=operators.mode==='off'?null:operatorSites(t);
-  if(operatorMap)metadata.operatorSites=operatorMap.sites;
+  const operatorMap=operators.enabled?operatorSites(t):null;
+  if(operatorMap){metadata.operatorSites=operatorMap.sites;for(const row of operatorMap.sites)row.file=metadata.file;}
   const free = readability.contextFreeProcedures ? contextFreeProcedures(t) : new Set();
   const commands=readability.commandProcedures?commandProcedures(t):new Set();
   const context = variant => scheduled && !free.has(variant);
@@ -149,12 +150,28 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     }
     return rawExpr({...node,inputs:ordered(node.inputs)});
   }
+  const explained=new Set();
+  function explainFallback(id,opcode) {
+    const counts=operators.observations?.[id];
+    if(!readability.sourceMap||!exprEmit||!id||explained.has(id)||(!counts?.diff&&!counts?.invalid&&!operators.trajectoryCases?.[id]&&!operators.decisions?.[id]))return;
+    explained.add(id);
+    const desc=operationDescription(opcode);
+    exprEmit('# Scratch semantics: '+desc.compat+'; native '+desc.native+' rejected ['+reviewId(id)+']');
+  }
+  function explainReviewed(id) {
+    if(readability.sourceMap&&exprEmit&&operators.decisions?.[id]?.decision==='native'&&operators.observations?.[id]?.diff&&!explained.has(id)){
+      explained.add(id);
+      exprEmit('# Explicit human-reviewed native deviation ['+reviewId(id)+']; see operator-review.json.');
+    }
+  }
   function rawExpr(node) {
     const { opcode: op, inputs: a } = node;
+    const site=operatorMap?.byId.get(operatorMap.nodes.get(node));
+    if(site)site.line=lines.length+1;
     // Optional counterexample-driven native-operator experiment. No
     // duplicated operand evaluation: the probe/guard receives each raw
     // operand once, and a trial writes the actual native GDScript operator.
-    if(operatorMap && Object.hasOwn(operatorSymbols,op) && !containsReporter(node)) {
+    if(operatorMap && operators.mode!=='off' && Object.hasOwn(operatorSymbols,op) && !containsReporter(node)) {
       const id=operatorMap.nodes.get(node);
       const comparison=['op.less','op.greater','op.equals'].includes(op);
       const cast=x=>x.opcode==='cast.toNumber';
@@ -173,8 +190,45 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           if(numeric(a.left)&&numeric(a.right))return `(${operand(a.left)} ${operatorSymbols[op]} ${operand(a.right)})`;
           return `native_operator(${quote(operatorNames[op])}, ${operand(a.left)}, ${operand(a.right)})`;
         }
-        if(operators.mode==='trial'&&operators.proven.has(id))return `(${operand(a.left)} ${operatorSymbols[op]} ${operand(a.right)})`;
+        if(operators.mode==='trial'&&operators.proven.has(id)){explainReviewed(id);return `(${operand(a.left)} ${operatorSymbols[op]} ${operand(a.right)})`;}
+        if(operators.mode==='trial')explainFallback(id,op);
         // Missing, unobserved or differing nodes go through normal emission.
+      }
+    }
+    if(operatorMap && operators.functionMode!=='off' && Object.hasOwn(functionSpecs,op)&&!containsReporter(node)){
+      const id=operatorMap.nodes.get(node), spec=functionSpecs[op];
+      // Direct String.substr reverses receiver and index evaluation. Do not
+      // speculate across RNG, list-random indexing or custom reporter calls.
+      const noEffects=x=>!x||typeof x!=='object'||(!['op.random','procedures.call','list.get','compat'].includes(x.opcode)&&Object.values(x).every(noEffects));
+      if(id&&(op!=='op.letterOf'||(noEffects(a.letter)&&noEffects(a.string)))){
+        let args;
+        if(op==='op.mod')args=[expr(a.left),expr(a.right)];
+        else if(op==='op.length')args=[expr(a.string)];
+        else if(op==='op.letterOf')args=[expr(a.letter.opcode==='cast.toInteger'?a.letter.inputs.target:a.letter),expr(a.string)];
+        else if(op.startsWith('list.'))args=[ref(a.list),expr(op==='list.get'?a.index:a.item)];
+        else args=[expr(a.value)];
+        if(operators.functionMode==='probe')return `probe_native_function(${quote(id)}, ${quote(spec.name)}, [${args.join(', ')}])`;
+        if(operators.functionMode==='guarded')return `native_function(${quote(spec.name)}, [${args.join(', ')}])`;
+        if(operators.functionMode==='trial'&&operators.proven.has(id)){
+          explainReviewed(id);
+          const [x,y]=args;
+          switch(op){
+            case 'op.round': return `roundf(${x})`;
+            case 'op.sin':case 'op.cos':case 'op.tan': {
+              const folded=readability.foldDegrees?foldDegrees(a.value):null;
+              if(folded!==null&&readability.sourceMap&&exprEmit)exprEmit('# foldDegrees: constant mathematical angle; equivalent radians, not sprite heading.');
+              return `${spec.name}(${folded??`deg_to_rad(${x})`})`;
+            }
+            case 'op.asin':case 'op.acos':case 'op.atan':return `rad_to_deg(${spec.name}(${x}))`;
+            case 'op.mod':return `fmod(${x}, ${y})`;
+            case 'op.length':return `float((${x}).length())`;
+            case 'op.letterOf':return `(${y}).substr(int(number(${x})) - 1, 1)`;
+            case 'list.get':return `${x}[floori(number(${y})) - 1]`;
+            case 'list.indexOf':return `float(${x}.find(${y}) + 1)`;
+            case 'list.contains':return `${x}.has(${y})`;
+          }
+        }
+        if(operators.functionMode==='trial')explainFallback(id,op);
       }
     }
     const infix = {
@@ -276,7 +330,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       case 'sensing.dayofweek': case 'sensing.hour': case 'sensing.minute': case 'sensing.second':
         return `calendar_value(${literal(op.slice(8))})`;
       case 'sensing.daysSince2000':
-        return '(Time.get_unix_time_from_system() - 946684800.0) / 86400.0';
+        return 'clock.days_since_2000()';
       case 'compat':
         if (a.opcode === 'sound_volume') return 'sound_volume';
         if (['sensing_userid','motion_xscroll','motion_yscroll'].includes(a.opcode)) return 'null'; // pinned TW primitives return undefined
@@ -493,6 +547,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           const selfRead=sign && read?.opcode==='var.get' && read.inputs.variable.id===a.variable.id && read.inputs.variable.scope===a.variable.scope && !containsReporter(value.inputs.right);
           const directTrial=operators.mode==='trial'&&operatorMap&&operators.proven.has(operatorMap.nodes.get(value));
           if(selfRead && directTrial && !containsReporter(value)) {
+            explainReviewed(operatorMap.nodes.get(value));
             const right=value.inputs.right;
             emit(`${ref(a.variable)} ${sign}= ${statementExpr(expr(right.opcode==='cast.toNumber'?right.inputs.target:right))}`);
           } else if(operators.mode==='off' && readability.collapseCasts && selfRead && types?.stable(t,a.variable)) {
@@ -870,9 +925,11 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     }
     lines.push('');
   }
+  if(readability.sMathClass)for(let i=0;i<lines.length;i++)lines[i]=namespaceMath(lines[i]);
   if(readability.wrapExpressions) {
     const formatted=wrapLines(lines);
     if(readability.sourceMap)for(const row of [...metadata.functions,...metadata.blocks])row.line=formatted.lineMap[row.line-1]??row.line;
+    if(operatorMap)for(const row of operatorMap.sites)if(row.line)row.line=formatted.lineMap[row.line-1]??row.line;
     return formatted.lines.join('\n');
   }
   return lines.join('\n');

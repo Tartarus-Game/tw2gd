@@ -5,7 +5,7 @@ optimization profile and the optional C# hotspot backend. Every presentation
 or conservative code simplification can be independently enabled or disabled.
 
 ```sh
-# All eleven readability switches (default)
+# All thirteen readability switches (default)
 node src/cli.js game.sb3 build/game --readable
 
 # Legacy output layout; independently keep the existing IR optimizations
@@ -37,10 +37,12 @@ node src/cli.js game.sb3 build/game-baseline --compact --baseline
 | `collapseCasts` | Remove proven identity number conversions, use native comparisons for proven non-NaN numeric operands, and emit compound assignments only where the left-hand state is provably numeric/non-NaN. |
 | `arithmeticHelpers` | Group Scratch coercion inside semantically named arithmetic/compare operations instead of repeatedly nesting number() in source. Statically numeric math remains infix. |
 | `numericArguments` | Infer arguments used exclusively through numeric conversion, move conversion to invocation boundaries, and emit typed float parameters without pretending that mixed arguments are numeric. Disabled in raw closure-probe builds. |
+| `foldDegrees` | Fold verified constant mathematical degree-to-radian conversions into readable PI fractions in native trigonometric trials; do not fold dynamic angles or change Scratch rounding. |
+| `sMathClass` | Namespace compatible arithmetic, coercion and degree-based trigonometry through the standalone sMath script instead of Actor helper names. Disable to emit legacy adapter calls. |
 
 The equivalent programmatic API is `compile(buffer, {readability: false})`
 or `compile(buffer, {readability: {splitAssets: false}})`. Object settings
-override defaults. All eleven are independent of `simplify` and
+override defaults. All thirteen are independent of `simplify` and
 `csharpHotspots`. Use `--compact --baseline` for the most conservative
 pre-readability output. Human-readable layout is not optimized for minimum
 byte count; the existing closure-based IR optimization search is separate.
@@ -136,3 +138,5 @@ variable back into them. They cannot be blindly declared float. Parameter
 conversion is safe because every use of both custom procedure arguments is
 numeric; the original Scratch coordinate coercion is retained in named math
 helpers. This is a code maintenance decision, not simply a text layout change.
+
+See [native function candidates and human review](native-functions.md) for the independent primitive selection modes and angle domain rules.

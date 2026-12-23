@@ -99,7 +99,7 @@ async function original(file, allNative = false) {
   }
 }
 
-async function run(out, staticOnly = false, allNative = false, shard = 0, shards = 1) {
+async function run(out, staticOnly = false, allNative = false, shard = 0, shards = 1, operatorMode = "off") {
   await fs.mkdir(path.dirname(out), { recursive: true });
   await fs.mkdir(out);
   const report = [];
@@ -115,7 +115,7 @@ async function run(out, staticOnly = false, allNative = false, shard = 0, shards
       const prepared = await prepare(buffer);
       row.targets = prepared.ir.targets.length;
       row.procedures = prepared.ir.targets.reduce((n, t) => n + t.procedures.length, 0);
-      const result = await emit(prepared, { csharpHotspots: !allNative });
+      const result = await emit(prepared, { csharpHotspots: !allNative, operatorMode });
       if (result.ir.errors.length) {
         row.status = 'unsupported';
         row.opcodes = [...new Set(result.ir.errors.map((e) => e.opcode))];
@@ -197,7 +197,7 @@ async function run(out, staticOnly = false, allNative = false, shard = 0, shards
 }
 if (require.main === module) {
   const operation =
-    process.argv[2] === '--reference' ? original(process.argv[3],process.argv.includes('--all-native')) : run(process.argv[2],process.argv.includes('--static-only'),process.argv.includes('--all-native'),Number(process.argv.find(x=>x.startsWith('--shard='))?.split('=')[1]||0),Number(process.argv.find(x=>x.startsWith('--shards='))?.split('=')[1]||1));
+    process.argv[2] === '--reference' ? original(process.argv[3],process.argv.includes('--all-native')) : run(process.argv[2],process.argv.includes('--static-only'),process.argv.includes('--all-native'),Number(process.argv.find(x=>x.startsWith('--shard='))?.split('=')[1]||0),Number(process.argv.find(x=>x.startsWith('--shards='))?.split('=')[1]||1),process.argv.find(x=>x.startsWith('--operators='))?.split('=')[1]||'off');
   operation.catch((e) => {
     console.error(e.message);
     process.exitCode = 1;

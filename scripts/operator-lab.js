@@ -20,11 +20,20 @@ function equivalent(a,b){
  const keys=Object.keys(a);
  return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equivalent(a[k],b[k]));
 }
-async function lab(buffer,out,{frames=60,input,reference,seed=123456789,budget=32,names}={}){
+function firstDifference(a,b,at='trace'){
+ if(equivalent(a,b))return null;
+ if(a==null||b==null||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return {at,expected:a,actual:b};
+ for(const k of new Set([...Object.keys(a),...Object.keys(b)])){
+  if(!Object.hasOwn(a,k)||!Object.hasOwn(b,k))return {at:at+'/'+k,expected:a[k],actual:b[k]};
+  const d=firstDifference(a[k],b[k],at+'/'+k);if(d)return d;
+ }
+ return {at,expected:a,actual:b};
+}
+async function lab(buffer,out,{frames=60,input,reference,seed=123456789,epochMs=1800000000000,budget=32,names}={}){
  const source=await prepare(buffer);await fs.mkdir(out);
  const runs=[];
  const opt={names};
- const args=['--fixed-fps',String(source.ir.config.framerate),'--quit-after',String(frames+1),'--','--rng-seed='+seed,'--trace-rng','--trace-behavior','--render-semantics',...(input?['--replay-input='+path.resolve(input)]:[])];
+ const args=['--fixed-fps',String(source.ir.config.framerate),'--quit-after',String(frames+1),'--','--rng-seed='+seed,'--clock-epoch-ms='+epochMs,'--trace-rng','--trace-behavior','--render-semantics',...(input?['--replay-input='+path.resolve(input)]:[])];
  const build=async(name,mode,profile)=>{
   const dir=path.join(out,name),project=await emit(source,{...opt,operatorMode:mode,operatorProfile:profile});
   if(project.ir.errors.length)throw Error(JSON.stringify(project.ir.errors));
@@ -46,32 +55,32 @@ async function lab(buffer,out,{frames=60,input,reference,seed=123456789,budget=3
  if(aggregate.status!==0)throw Error(aggregate.stderr);
  const profile=JSON.parse(await fs.readFile(profileFile,'utf8'));
  const eligible=Object.entries(profile.sites).filter(([,v])=>v.match>0&&v.invalid===0&&v.diff===0).map(([id])=>id);
- let accepted=[],rejected=[],pending=[eligible],attempt=0;
+ let accepted=[],rejected=[],pending=[eligible],attempt=0,trajectoryCases={};
  while(pending.length&&attempt<budget){
   const batch=pending.shift();if(!batch.length)continue;
   const selected=[...accepted,...batch];
   const name='trial-'+(++attempt);
-  let ok=false,error;
-  try{const trial=await build(name,'trial',{...profile,selected});ok=equivalent(baseline.trace,trial.trace);if(!ok)error='whole trajectory differs';}
+  let ok=false,error,difference;
+  try{const trial=await build(name,'trial',{...profile,selected});ok=equivalent(baseline.trace,trial.trace);if(!ok){error='whole trajectory differs';difference=firstDifference(baseline.trace,trial.trace);}}
   catch(e){error=String(e.message).slice(-1000);}
-  runs.push({name,attempted:batch.length,accepted:ok,error});
+  runs.push({name,attempted:batch.length,accepted:ok,error,firstDifference:difference});
   if(ok)accepted=selected;
-  else if(batch.length===1)rejected.push(batch[0]);
+  else if(batch.length===1){rejected.push(batch[0]);trajectoryCases[batch[0]]={reason:error,difference:difference||null};}
   else {const mid=Math.ceil(batch.length/2);pending.unshift(batch.slice(mid),batch.slice(0,mid));}
   console.log(name,ok?'MATCH':'DOWNGRADE',batch.length);
  }
- const selected={...profile,selected:accepted,rejectedByTrajectory:rejected,pending:pending.flat()};
+ const selected={...profile,selected:accepted,rejectedByTrajectory:rejected,trajectoryCases,pending:pending.flat()};
  await fs.writeFile(path.join(out,'selected-profile.json'),JSON.stringify(selected,null,2)+'\n');
  const final=await build('selected','trial',selected);
  if(!equivalent(baseline.trace,final.trace))throw Error('Composed selection failed final replay');
- const report={format:'tw2gd/operator-lab-1',source:source.sourceHash,frames,seed,probe:profile.summary,accepted:accepted.length,rejectedByTrajectory:rejected.length,untried:pending.flat().length,originalPrefixVerified:!!reference,runs};
+ const report={format:'tw2gd/operator-lab-1',source:source.sourceHash,frames,seed,epochMs,probe:profile.summary,accepted:accepted.length,rejectedByTrajectory:rejected.length,untried:pending.flat().length,originalPrefixVerified:!!reference,runs};
  await fs.writeFile(path.join(out,'report.json'),JSON.stringify(report,null,2)+'\n');
  return report;
 }
 if(require.main===module){
  const [file,out,...args]=process.argv.slice(2);
- if(!file||!out)throw Error('Usage: node scripts/operator-lab.js INPUT.sb3 NEW_DIR [--frames=60] [--input=events.json] [--reference=original.jsonl] [--budget=32] [--names=aliases.json]');
+ if(!file||!out)throw Error('Usage: node scripts/operator-lab.js INPUT.sb3 NEW_DIR [--frames=60] [--input=events.json] [--reference=original.jsonl] [--budget=32] [--epoch-ms=1800000000000] [--names=aliases.json]');
  const arg=k=>args.find(s=>s.startsWith('--'+k+'='))?.slice(k.length+3);
- (async()=>console.log(await lab(await fs.readFile(file),out,{frames:Number(arg('frames')||60),input:arg('input'),reference:arg('reference'),budget:Number(arg('budget')||32),names:arg('names')?JSON.parse(await fs.readFile(arg('names'),'utf8')):undefined})))().catch(e=>{console.error(e.message);process.exitCode=1});
+ (async()=>console.log(await lab(await fs.readFile(file),out,{frames:Number(arg('frames')||60),input:arg('input'),reference:arg('reference'),budget:Number(arg('budget')||32),epochMs:Number(arg('epoch-ms')||1800000000000),names:arg('names')?JSON.parse(await fs.readFile(arg('names'),'utf8')):undefined})))().catch(e=>{console.error(e.message);process.exitCode=1});
 }
 module.exports={lab,equivalent};

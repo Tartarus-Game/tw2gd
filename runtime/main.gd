@@ -212,6 +212,7 @@ func stop_all_audio() -> void:
 
 # Optional deterministic random input for replay. Ordinary runs keep Godot's
 # independent random source; the oracle replaces only Scratch RNG primitives.
+var replay_epoch_ms: float = NAN
 var rng_replay := false
 var rng_seed := 0
 var rng_draws := 0
@@ -220,6 +221,16 @@ func initialize_rng() -> void:
 		if arg.begins_with("--rng-seed="):
 			rng_replay=true
 			rng_seed=int(arg.substr(11))&0xffffffff
+		elif arg.begins_with("--clock-epoch-ms="):
+			replay_epoch_ms=float(arg.substr(17))
+
+func unix_msec() -> float:
+	if is_finite(replay_epoch_ms):
+		return replay_epoch_ms + roundf(frame*1000.0/Engine.physics_ticks_per_second)
+	return floorf(Time.get_unix_time_from_system()*1000.0)
+
+func days_since_2000() -> float:
+	return (unix_msec()-946684800000.0)/86400000.0
 
 func random_unit() -> float:
 	var value: float
@@ -260,10 +271,33 @@ func apply_replay_input() -> void:
 			mouse_down_state=e[4]
 
 var operator_observations: Dictionary = {}
-func record_operator(site: String,result: String) -> void:
+# Capture only the first counterexample per site. Preserve exact types and
+# signed zero/NaN/infinity, and bound large arrays/strings in review reports.
+static func operator_case_value(value: Variant) -> Dictionary:
+	var kind:=type_string(typeof(value))
+	if value is float:
+		var repr: Variant=value
+		if is_nan(value):repr="NaN"
+		elif is_inf(value):repr="Infinity" if value>0 else "-Infinity"
+		elif value==0.0 and 1.0/value<0.0:repr="-0"
+		return {"type":kind,"value":repr}
+	if value is Array:
+		var sample: Array=[]
+		for i in mini(value.size(),16):sample.append(operator_case_value(value[i]))
+		return {"type":kind,"length":value.size(),"sample":sample,"truncated":value.size()>16}
+	if value is String and value.length()>256:
+		return {"type":kind,"value":value.substr(0,256),"length":value.length(),"truncated":true}
+	return {"type":kind,"value":value if value==null or value is String or value is bool or value is int else str(value)}
+
+func record_operator(site: String,result: String, operation: String, args: Array, expected: Variant, native: Array) -> void:
 	if not operator_observations.has(site):
 		operator_observations[site]={"match":0,"diff":0,"invalid":0}
-	operator_observations[site][result]+=1
+	var stats: Dictionary=operator_observations[site]
+	stats[result]+=1
+	if result!="match" and not stats.has("example"):
+		var values: Array=[]
+		for arg in args:values.append(operator_case_value(arg))
+		stats.example={"frame":frame,"operation":operation,"input":values,"expected":operator_case_value(expected),"actual":operator_case_value(native[1]) if native[0] else null,"reason":native[2] if native.size()>2 else ("native operand types have no valid operator" if not native[0] else "native result or result type differs")}
 
 func _exit_tree() -> void:
 	if not operator_observations.is_empty():

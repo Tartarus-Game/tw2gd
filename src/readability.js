@@ -1,6 +1,6 @@
 // Presentation choices are independent of the optimization search. They can
 // be combined, disabled individually, and compared against the legacy layout.
-const keys = ['splitAssets', 'formatData', 'wrapExpressions', 'sourceMap', 'contextFreeProcedures', 'mathHelpers', 'typedState', 'commandProcedures', 'collapseCasts', 'arithmeticHelpers', 'numericArguments'];
+const keys = ['splitAssets', 'formatData', 'wrapExpressions', 'sourceMap', 'contextFreeProcedures', 'mathHelpers', 'typedState', 'commandProcedures', 'collapseCasts', 'arithmeticHelpers', 'numericArguments', 'foldDegrees', 'sMathClass'];
 const defaults = Object.freeze(Object.fromEntries(keys.map(k => [k, true])));
 function resolveReadability(value) {
   if (value === false) return Object.fromEntries(keys.map(k => [k, false]));
@@ -63,4 +63,21 @@ function wrapLines(lines, width=110) {
   }
   return {lines:result,lineMap};
 }
-module.exports = {keys, resolveReadability, parseReadability, wrapLines};
+const mathNames = Object.freeze({"raw_number":"raw_number","number":"number","truth":"truth","text_of":"text","compare":"compare","scratch_round":"round_value","scratch_integer":"is_integer","scratch_mod":"mod","exact_float":"exact_float","scratch_tan":"tan_deg","scratch_int32":"int32","scratch_asin":"asin_deg","scratch_acos":"acos_deg","limit_precision":"limit_precision","scratch_sin":"sin_deg","scratch_cos":"cos_deg","scratch_add":"add","scratch_subtract":"subtract","scratch_multiply":"multiply","scratch_divide":"divide","scratch_equal":"equal","scratch_less":"less","scratch_greater":"greater","compatible_operator":"compatible_operator","native_candidate":"native_candidate","equivalent_operator_result":"equivalent_result","native_operator":"native_operator"});
+function namespaceMath(line) {
+  let out='',i=0,quoted=false,escaped=false;
+  while(i<line.length){
+    const c=line[i];
+    if(quoted){out+=c;i++;if(escaped)escaped=false;else if(c==='\\')escaped=true;else if(c==='"')quoted=false;continue;}
+    if(c==='"'){quoted=true;out+=c;i++;continue;}
+    if(c==='#'){out+=line.slice(i);break;}
+    const token=/^[A-Za-z_][A-Za-z0-9_]*/.exec(line.slice(i));
+    if(token){
+      const value=token[0],end=i+value.length,previous=i?line[i-1]:'';
+      const invocation=line[end]==='(' && !/[.\p{L}\p{N}_]/u.test(previous);
+      out+=invocation&&Object.hasOwn(mathNames,value)?'sMath.'+mathNames[value]:value;i=end;
+    } else {out+=c;i++;}
+  }
+  return out;
+}
+module.exports = {keys, resolveReadability, parseReadability, wrapLines, namespaceMath};

@@ -1,6 +1,6 @@
 const fs = require('node:fs/promises');
 const {createHash}=require('node:crypto');
-const {operatorSettings}=require('./operators');
+const {operatorSettings,review,reviewMarkdown}=require('./operators');
 const path = require('node:path');
 const { planHotspots, managedSource, csproj } = require('./hotspots');
 const { needsScheduler } = require('./scheduling');
@@ -121,7 +121,7 @@ async function emit(source, options = {}) {
       aliases.get(t.name),
       operators,
     );
-    if(readability.sourceMap||operators.mode!=='off')sourceMap.actors.push(metadata);
+    if(readability.sourceMap||operators.enabled)sourceMap.actors.push(metadata);
     files.set(stem + '.gd', script);
     resources.push(`[ext_resource type="Script" path="res://${stem}.gd" id="${i + 2}"]`);
     nodes.push(
@@ -132,10 +132,18 @@ async function emit(source, options = {}) {
     );
   }
   if (ir.errors.length) return { ir, files: new Map() };
-  if(operators.mode!=='off')files.set('operator-sites.json',JSON.stringify({format:'tw2gd/operator-sites-1',source:source.sourceHash,mode:operators.mode,sites:sourceMap.actors.flatMap(a=>a.operatorSites||[])},null,2)+'\n');
+  if(operators.enabled){
+    const sites=sourceMap.actors.flatMap(a=>a.operatorSites||[]);
+    files.set('operator-sites.json',JSON.stringify({format:'tw2gd/operator-sites-1',source:source.sourceHash,mode:operators.mode==='probe'||operators.functionMode==='probe'?'probe':operators.mode,operatorMode:operators.mode,functionMode:operators.functionMode,sites},null,2)+'\n');
+    if(Object.keys(operators.observations).length){
+      const report={format:'tw2gd/operator-review-1',source:source.sourceHash,review:review(sites,operators)};
+      files.set('operator-review.json',JSON.stringify(report,null,2)+'\n');
+      files.set('operator-review.md',reviewMarkdown(report));
+    }
+  }
   if(readability.sourceMap)files.set('source-map.json',JSON.stringify(sourceMap,null,2)+'\n');
   files.set('main.tscn', [...resources, '', ...nodes, ''].join('\n'));
-  for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd', 'collision.gd'])
+  for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd', 'collision.gd', 's_math.gd'])
     files.set(file, await fs.readFile(path.join(__dirname, '../runtime', file)));
   if (scheduled) files.set('scheduler.gd',await fs.readFile(path.join(__dirname,'../runtime/scheduler.gd')));
   const cfg=ir.config || {width:480,height:360,framerate:30,hq:false,fencing:true,miscLimits:true};

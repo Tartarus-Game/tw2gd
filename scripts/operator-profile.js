@@ -17,8 +17,11 @@ for(const file of logs){
       if(!Number.isSafeInteger(counts[key])||counts[key]<0)throw Error('Invalid observation count');
       aggregate[key]+=counts[key];
     }
+    if(!aggregate.example&&counts.example)aggregate.example=counts.example;
   }
 }
 const observed=Object.values(sites);
-const result={format:'tw2gd/operator-profile-1',source:manifest.source,sites,summary:{totalSites:known.size,observedSites:observed.length,trialSites:observed.filter(x=>x.match>0&&!x.diff&&!x.invalid).length,observations:observed.reduce((n,x)=>n+x.match+x.diff+x.invalid,0),matching:observed.reduce((n,x)=>n+x.match,0),different:observed.reduce((n,x)=>n+x.diff,0),invalid:observed.reduce((n,x)=>n+x.invalid,0)}};
+const byKind={operator:{sites:0,observed:0,eligible:0},function:{sites:0,observed:0,eligible:0}};
+for(const site of manifest.sites){const kind=site.kind||'operator';if(!byKind[kind])continue;byKind[kind].sites++;const v=sites[site.id];if(v){byKind[kind].observed++;if(v.match>0&&!v.diff&&!v.invalid)byKind[kind].eligible++;}}
+const result={format:'tw2gd/operator-profile-1',source:manifest.source,sites,summary:{byKind,totalSites:known.size,observedSites:observed.length,trialSites:observed.filter(x=>x.match>0&&!x.diff&&!x.invalid).length,observations:observed.reduce((n,x)=>n+x.match+x.diff+x.invalid,0),matching:observed.reduce((n,x)=>n+x.match,0),different:observed.reduce((n,x)=>n+x.diff,0),invalid:observed.reduce((n,x)=>n+x.invalid,0)}};
 fs.writeFileSync(output,JSON.stringify(result,null,2)+'\n',{flag:'wx'});console.log(result.summary);
