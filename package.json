@@ -1,0 +1,23 @@
+{
+  "name": "tw2gd",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Compile native Scratch scripts through TurboWarp IR to editable Godot 4 projects",
+  "bin": {
+    "tw2gd": "src/cli.js"
+  },
+  "engines": {
+    "node": ">=22.14"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "demo": "node src/cli.js examples/demo.sb3 build/demo"
+  },
+  "dependencies": {
+    "scratch-vm": "https://codeload.github.com/TurboWarp/scratch-vm/tar.gz/1b700bf6530aa26466cf584ccba8069133bc53ab",
+    "@turbowarp/jszip": "^4.0.0"
+  },
+  "overrides": {
+    "scratch-parser": "https://codeload.github.com/TurboWarp/scratch-parser/tar.gz/25881142869a4a21b183a7955cae4ddde734b8e6"
+  }
+}
