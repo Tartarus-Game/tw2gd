@@ -2,7 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { planHotspots, managedSource, csproj } = require('./hotspots');
 const { needsScheduler } = require('./scheduling');
-const { normalizeWav } = require('./audio');
+const { normalizeWav, soundContainer, decodeAudioContainer } = require('./audio');
 const { resolveProfile } = require('./profiles');
 const { load, lower } = require('./frontend');
 const { actor, bindings, symbols } = require('./backend');
@@ -30,6 +30,12 @@ async function emit(source, options = {}) {
   const targets = ir.targets.slice().sort((a, b) => Number(b.stage) - Number(a.stage));
   const globals = bindings(targets[0]);
   const scheduled = needsScheduler(ir);
+  function colorSensing(node) {
+    if (!node || typeof node !== 'object') return false;
+    if (['sensing.touchingColor','sensing.colorTouchingColor'].includes(node.opcode)) return true;
+    return Object.values(node).some(colorSensing);
+  }
+  const collisionPen = colorSensing(ir.targets);
   const hot = options.csharpHotspots ? planHotspots(targets) : null;
   const names = symbols();
   const resources = [
@@ -70,10 +76,12 @@ async function emit(source, options = {}) {
         });
         continue;
       }
-      const file = `audio/${i}_${j}.${ext}`;
+      let file;
       try {
         const bytes = await entry.async('nodebuffer');
-        files.set(file, ext === 'wav' ? normalizeWav(bytes) : bytes);
+        const actualExt=soundContainer(bytes,ext);
+        file = `audio/${i}_${j}.${actualExt==='mp4'?'wav':actualExt}`;
+        files.set(file,actualExt==='mp4'?decodeAudioContainer(bytes,actualExt):actualExt==='wav'?normalizeWav(bytes):bytes);
       } catch (err) {
         ir.errors.push({
           target: t.name,
@@ -105,9 +113,22 @@ async function emit(source, options = {}) {
   }
   if (ir.errors.length) return { ir, files: new Map() };
   files.set('main.tscn', [...resources, '', ...nodes, ''].join('\n'));
-  for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd'])
+  for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd', 'collision.gd'])
     files.set(file, await fs.readFile(path.join(__dirname, '../runtime', file)));
   if (scheduled) files.set('scheduler.gd',await fs.readFile(path.join(__dirname,'../runtime/scheduler.gd')));
+  const cfg=ir.config || {width:480,height:360,framerate:30,hq:false,fencing:true,miscLimits:true};
+  files.set('project.godot', files.get('project.godot').toString()
+    .replace('window/size/viewport_width=480','window/size/viewport_width='+cfg.width)
+    .replace('window/size/viewport_height=360','window/size/viewport_height='+cfg.height)
+    .replace('common/physics_ticks_per_second=30','common/physics_ticks_per_second='+cfg.framerate));
+  files.set('main.gd',files.get('main.gd').toString()
+    .replace('var stage_width := 480','var stage_width := '+cfg.width)
+    .replace('var stage_height := 360','var stage_height := '+cfg.height)
+    .replace('var high_quality := false','var high_quality := '+cfg.hq)
+    .replace('var renderer_fencing := true','var renderer_fencing := '+cfg.fencing)
+    .replace('var misc_limits := true','var misc_limits := '+cfg.miscLimits));
+
+  if (collisionPen) files.set('main.gd',files.get('main.gd').toString().replace('var collision_pen_pixels := false','var collision_pen_pixels := true'));
   files.set('main.gd', files.get('main.gd').toString().replace('const MONITOR_DEFS := "[]"', 'const MONITOR_DEFS := ' + JSON.stringify(JSON.stringify(ir.monitors || []))));
   if (options.probe) {
     const observer = await fs.readFile(path.join(__dirname, 'lab/observer.gd'), 'utf8');

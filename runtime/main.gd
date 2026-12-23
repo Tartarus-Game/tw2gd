@@ -2,22 +2,39 @@ extends Node
 
 signal tick
 var frame := 0
+var stage_width := 480
+var stage_height := 360
+var high_quality := false
+var renderer_fencing := true
+var misc_limits := true
+var renderer_semantics := false
+var mouse_scratch := Vector2.ZERO
+var mouse_down_state := false
+var replay_enabled := false
+var replay_keys := {}
+var input_events := []
+var input_cursor := 0
 var counter := 0
 var answer := ""
 var actors: Array = []
 var pen
+var collision_pen_pixels := false
 
 func _ready() -> void:
+	initialize_rng()
+	initialize_input()
 	actors = get_children()
 	for actor in actors:
 		actor.initialize()
 	initialize_monitors()
+	apply_replay_input()
 	for actor in actors:
 		actor.green_flag()
 	_observe()
 
 func _physics_process(_delta: float) -> void:
 	frame += 1
+	apply_replay_input()
 	tick.emit()
 	_observe()
 
@@ -53,6 +70,7 @@ func mark_redraw(_force := false) -> void:
 func get_pen():
 	if not pen:
 		pen = preload("res://pen_canvas.gd").new()
+		pen.cpu_enabled = collision_pen_pixels
 		add_child(pen)
 	return pen
 
@@ -80,9 +98,16 @@ func wait_seconds(seconds: float) -> void:
 
 var keys_down := {}
 var timer_start := 0
+func timer_value() -> float:
+	return (roundf(frame * 1000.0 / Engine.physics_ticks_per_second)-roundf(timer_start * 1000.0 / Engine.physics_ticks_per_second))/1000.0
 var loudness := -1.0
 
 func _input(event: InputEvent) -> void:
+	if replay_enabled: return
+	if event is InputEventMouseMotion or event is InputEventMouseButton:
+		mouse_scratch=Vector2(event.position.x-stage_width/2.0,stage_height/2.0-event.position.y)
+	if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT:
+		mouse_down_state=event.pressed
 	if event is InputEventKey:
 		if event.pressed:
 			keys_down[event.keycode] = true
@@ -184,3 +209,52 @@ func refresh_monitors() -> void:
 func stop_all_audio() -> void:
 	for actor in actors:
 		actor.stop_audio()
+
+# Optional deterministic random input for replay. Ordinary runs keep Godot's
+# independent random source; the oracle replaces only Scratch RNG primitives.
+var rng_replay := false
+var rng_seed := 0
+var rng_draws := 0
+func initialize_rng() -> void:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--rng-seed="):
+			rng_replay=true
+			rng_seed=int(arg.substr(11))&0xffffffff
+
+func random_unit() -> float:
+	var value: float
+	if rng_replay:
+		rng_seed=(rng_seed*1664525+1013904223)&0xffffffff
+		value=float(rng_seed)/4294967296.0
+	else:
+		value=randf()
+	if "--trace-rng" in OS.get_cmdline_user_args():
+		print("TW2GD_RNG ",JSON.stringify([frame,rng_draws,value],"",true,true))
+	rng_draws+=1
+	return value
+
+func initialize_input() -> void:
+	renderer_semantics=DisplayServer.get_name()!="headless" or "--render-semantics" in OS.get_cmdline_user_args()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--replay-input="):
+			replay_enabled=true
+			var events=JSON.parse_string(FileAccess.get_file_as_string(arg.substr(15)))
+			if not events is Array:
+				push_error("Invalid input replay")
+				return
+			input_events=events
+func apply_replay_input() -> void:
+	if not replay_enabled: return
+	while input_cursor<input_events.size() and input_events[input_cursor][0]<=frame:
+		var e:Array=input_events[input_cursor]
+		input_cursor+=1
+		if e[1]=="key":
+			var key:String=e[2]
+			if e[3]:
+				replay_keys[key]=true
+				trigger_key(key)
+			else:
+				replay_keys.erase(key)
+		elif e[1]=="mouse":
+			mouse_scratch=Vector2(e[2],e[3])
+			mouse_down_state=e[4]

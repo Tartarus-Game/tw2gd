@@ -43,6 +43,8 @@ async function load(buffer) {
     target.currentCostume = source.currentCostume;
     vm.runtime.addTarget(target);
   });
+  const layerByTarget=new Map(imported.targets.map((target,i)=>[target,imported.layerOrder?.[i] ?? data.targets[i].layerOrder ?? i]));
+  vm.runtime.executableTargets.sort((a,b)=>layerByTarget.get(a)-layerByTarget.get(b));
   return { zip, data, vm };
 }
 
@@ -117,7 +119,24 @@ function lower({ vm, data }) {
       .filter(([,v])=>v.type===''||v.type==='list')
       .map(([key,{name,type,value}])=>({id:key,name,type,value}));
   }
-  return { format: 'tw2gd/1', targets, errors, monitors: data.monitors || [] };
+  // TurboWarp persists runtime options as a JSON comment on Stage.
+  // This is project data, never JavaScript; only explicit bounded options
+  // are copied into the native project.
+  const config={width:480,height:360,framerate:30,hq:false,fencing:true,miscLimits:true};
+  const stageData=data.targets.find(t=>t.isStage);
+  for(const comment of Object.values(stageData.comments||{})){
+    const line=String(comment.text||'').split('\n').find(x=>x.trim().endsWith('// _twconfig_'));
+    if(!line)continue;
+    try{
+      const opt=JSON.parse(line.slice(0,line.lastIndexOf('// _twconfig_')).trim());
+      for(const k of ['width','height'])if(Number.isInteger(opt[k])&&opt[k]>0&&opt[k]<=4096)config[k]=opt[k];
+      if(Number.isInteger(opt.framerate)&&opt.framerate>0&&opt.framerate<=240)config.framerate=opt.framerate;
+      if(typeof opt.hq==='boolean')config.hq=opt.hq;
+      for(const k of ['fencing','miscLimits'])if(typeof opt.runtimeOptions?.[k]==='boolean')config[k]=opt.runtimeOptions[k];
+    }catch(e){errors.push({target:stageData.name,opcode:'twconfig',reason:'Malformed TurboWarp settings'});}
+    break;
+  }
+  return { format: 'tw2gd/1', targets, errors, monitors: data.monitors || [], config };
 }
 
 function script(s) {

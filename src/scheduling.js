@@ -9,7 +9,7 @@ const threadHats = new Set([
   'event_whenbackdropswitchesto','event_whengreaterthan',
 ]);
 function needsScheduler(ir){
-  let result=false;
+  let result=ir.targets.reduce((n,t)=>n+t.scripts.filter(s=>s.event==='event_whenflagclicked').length,0)>1;
   function visit(node,proc){
     if(!node?.opcode||!node.inputs)return;
     if(threadOpcodes.has(node.opcode)||(node.opcode==='procedures.call'&&(node.yields||node.type!==undefined))||(proc&&node.opcode==='control.stopScript')||

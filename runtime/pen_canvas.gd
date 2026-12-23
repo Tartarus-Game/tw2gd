@@ -29,15 +29,61 @@ var in_flight := false
 var trace_enabled := false
 var trace_events: Array = []
 var headless := false
+var has_ink := false
+var cpu_enabled := false
+var cpu_ink: Image
+var cpu_pending: Array = []
+var stage_width := 480
+var stage_height := 360
+class StampSnapshot extends RefCounted:
+	var texture: Texture2D
+	var effects: Dictionary
+	var outfits: Array
+	var costume: int
+	var size_percent: float
+	var heading: float
+	var style: String
+	var scratch_x: float
+	var scratch_y: float
+	var outfit_is_svg: bool
+	var collision_matrix_cache: PackedFloat32Array
+	var collision_inverse_cache: PackedFloat32Array
+	var collision_images: Dictionary
+	var clock
+	func freeze(actor) -> void:
+		clock=actor.clock
+		texture=actor.texture
+		effects=actor.effects.duplicate()
+		outfits=actor.outfits
+		costume=actor.costume
+		size_percent=actor.size_percent
+		heading=actor.heading
+		style=actor.style
+		scratch_x=actor.scratch_x
+		scratch_y=actor.scratch_y
+		outfit_is_svg=actor.outfit_is_svg
+		collision_matrix_cache=actor.collision_matrix_cache
+		collision_inverse_cache=actor.collision_inverse_cache
+		collision_images=actor.collision_images
+	func collision_image() -> Image:
+		var key:=texture.get_instance_id()
+		if not collision_images.has(key): collision_images[key]=texture.get_image()
+		return collision_images[key]
+const Collision=preload("res://collision.gd")
 
 func _ready() -> void:
+	stage_width=get_parent().stage_width
+	stage_height=get_parent().stage_height
 	headless = DisplayServer.get_name() == "headless"
+	if cpu_enabled:
+		cpu_ink=Image.create_empty(stage_width,stage_height,false,Image.FORMAT_RGBA8)
+		cpu_ink.fill(Color(0,0,0,0))
 	trace_enabled = "--trace-visual" in OS.get_cmdline_user_args()
 	z_index = -1
 	if headless:
 		return
 	surface = SubViewport.new()
-	surface.size = Vector2i(480, 360)
+	surface.size = Vector2i(stage_width,stage_height)
 	surface.transparent_bg = true
 	surface.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	surface.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
@@ -54,6 +100,9 @@ func _ready() -> void:
 	RenderingServer.frame_post_draw.connect(_complete_batch)
 
 func clear_ink() -> void:
+	has_ink = false
+	if cpu_ink: cpu_ink.fill(Color(0,0,0,0))
+	cpu_pending.clear()
 	for command in pending:
 		if command is Sprite2D:
 			command.free()
@@ -63,14 +112,22 @@ func clear_ink() -> void:
 		trace_events.append(["clear"])
 
 func stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color) -> void:
+	has_ink = true
+	if cpu_ink: cpu_pending.append([start,finish,diameter,ink])
 	if trace_enabled:
 		trace_events.append(["stroke", start.x, -start.y, finish.x, -finish.y, diameter, ink.r, ink.g, ink.b, ink.a])
 	if not headless:
-		pending.append([start + Vector2(240,180), finish + Vector2(240,180), diameter, ink])
+		pending.append([start + Vector2(stage_width/2.0,stage_height/2.0), finish + Vector2(stage_width/2.0,stage_height/2.0), diameter, ink])
 
 func stamp(actor: Sprite2D) -> void:
 	if not actor.texture:
 		return
+	has_ink = true
+	if cpu_ink:
+		Collision.prepare_actor(actor)
+		var snapshot:=StampSnapshot.new()
+		snapshot.freeze(actor)
+		cpu_pending.append(snapshot)
 	if trace_enabled:
 		trace_events.append(["stamp", actor.name, actor.position.x, actor.position.y])
 	if not headless:
@@ -118,3 +175,55 @@ func _exit_tree() -> void:
 	for command in pending:
 		if command is Sprite2D:
 			command.free()
+
+# Maintain a CPU premultiplied silhouette only for programs that perform
+# color sensing. This avoids GPU readbacks in script evaluation.
+func cpu_blend(x: int,y: int,src: Vector4i) -> void:
+	if src.w<=0:
+		return
+	var dest:=cpu_ink.get_pixel(x,y)
+	var left:=1-src.w/255.0
+	cpu_ink.set_pixel(x,y,Color8(Collision.byte(src.x+dest.r8*left),Collision.byte(src.y+dest.g8*left),Collision.byte(src.z+dest.b8*left),Collision.byte(src.w+dest.a8*left)))
+
+func cpu_stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color) -> void:
+	var offset:=0.5 if diameter==1.0 or diameter==3.0 else 0.0
+	var a:=start+Vector2(stage_width/2.0+offset,stage_height/2.0-offset)
+	var b:=finish+Vector2(stage_width/2.0+offset,stage_height/2.0-offset)
+	var radius:=diameter*0.5+0.5
+	var delta:=b-a
+	var squared:=delta.length_squared()
+	var low:=Vector2(minf(a.x,b.x),minf(a.y,b.y))-Vector2.ONE*radius
+	var high:=Vector2(maxf(a.x,b.x),maxf(a.y,b.y))+Vector2.ONE*radius
+	for y in range(maxi(0,floori(low.y)),mini(stage_height-1,ceili(high.y))+1):
+		for x in range(maxi(0,floori(low.x)),mini(stage_width-1,ceili(high.x))+1):
+			var point:=Vector2(x+0.5,y+0.5)
+			var closest:=a+delta*clampf((point-a).dot(delta)/squared,0,1) if squared>0 else a
+			var alpha:=clampf(radius-point.distance_to(closest),0,1)*ink.a
+			# A one-pixel line sits on pixel centers; the reference mediump
+			# shader samples exact half-alpha ties slightly below the midpoint.
+			if diameter==1.0 and alpha>0 and alpha<1:
+				alpha=maxf(0,alpha-0.0000001)
+			cpu_blend(x,y,Vector4i(Collision.byte(ink.r*alpha*255),Collision.byte(ink.g*alpha*255),Collision.byte(ink.b*alpha*255),Collision.byte(alpha*255)))
+
+func cpu_stamp(actor) -> void:
+	var area:=Collision.query_bounds(actor)
+	for y in range(maxi(0,int(area.position.y)),mini(stage_height-1,int(area.end.y))+1):
+		for x in range(maxi(0,int(area.position.x)),mini(stage_width-1,int(area.end.x))+1):
+			cpu_blend(x,y,Collision.sample(actor,Vector2(x+0.5,y+0.5)))
+
+func flush_cpu_ink() -> void:
+	for command in cpu_pending:
+		if command is Array:
+			cpu_stroke(command[0],command[1],command[2],command[3])
+		else:
+			cpu_stamp(command)
+	cpu_pending.clear()
+
+func cpu_sample(point: Vector2) -> Vector4i:
+	# Rendering is lazy, but a color query observes every preceding Pen
+	# operation (including the frozen costumes/coordinates of stamps).
+	if not cpu_pending.is_empty(): flush_cpu_ink()
+	if not cpu_ink or point.x<0 or point.x>stage_width or point.y<0 or point.y>stage_height:
+		return Vector4i.ZERO
+	var c:=cpu_ink.get_pixel(clampi(floori(point.x*(stage_width-1)/float(stage_width)),0,stage_width-1),clampi(floori(point.y*(stage_height-1)/float(stage_height)),0,stage_height-1))
+	return Vector4i(c.r8,c.g8,c.b8,c.a8)

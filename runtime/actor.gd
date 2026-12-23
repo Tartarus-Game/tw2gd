@@ -1,12 +1,27 @@
 extends Sprite2D
+const Collision = preload("res://collision.gd")
+var outfit_is_svg := false
+var collision_images := {}
+var collision_matrix_cache := PackedFloat32Array()
+var collision_inverse_cache := PackedFloat32Array()
+
+func collision_image() -> Image:
+	if not texture: return null
+	var key:=texture.get_instance_id()
+	if not collision_images.has(key): collision_images[key]=texture.get_image()
+	return collision_images[key]
 
 var stage
 var clock
 var is_clone := false
 var edge_states := {}
 var _moving_pair := false
+var _setup_complete := false
 var scratch_x: float:
 	set(value):
+		if _setup_complete and not _moving_pair and self==stage: return
+		if _setup_complete and not _moving_pair and clock.renderer_semantics and clock.renderer_fencing:
+			value=fenced_position(value,scratch_y)[0]
 		if pen_is_down and not _moving_pair:
 			var previous := Vector2(scratch_x, scratch_y)
 			scratch_x = value
@@ -17,6 +32,9 @@ var scratch_x: float:
 				clock.mark_redraw()
 var scratch_y: float:
 	set(value):
+		if _setup_complete and not _moving_pair and self==stage: return
+		if _setup_complete and not _moving_pair and clock.renderer_semantics and clock.renderer_fencing:
+			value=fenced_position(scratch_x,value)[1]
 		if pen_is_down and not _moving_pair:
 			var previous := Vector2(scratch_x, scratch_y)
 			scratch_y = value
@@ -25,11 +43,23 @@ var scratch_y: float:
 			scratch_y = value
 			if clock and visible:
 				clock.mark_redraw()
-var heading: float
-var size_percent: float
-var style: String
+var heading: float:
+	set(value):
+		heading=value
+		if _setup_complete and visible: clock.mark_redraw()
+var size_percent: float:
+	set(value):
+		size_percent=value
+		if _setup_complete and visible: clock.mark_redraw()
+var style: String:
+	set(value):
+		style=value
+		if _setup_complete and visible: clock.mark_redraw()
 var outfits: Array
-var costume: int
+var costume: int:
+	set(value):
+		costume=value
+		if _setup_complete and visible: clock.mark_redraw()
 
 func setup(x: float, y: float, direction: float, percent: float, mode: String, shown: bool, images: Array, current: int) -> void:
 	clock = get_parent()
@@ -43,9 +73,10 @@ func setup(x: float, y: float, direction: float, percent: float, mode: String, s
 	outfits = images
 	costume = current
 	refresh()
+	_setup_complete=true
 
 func refresh() -> void:
-	position = Vector2(240.0 + scratch_x, 180.0 - scratch_y)
+	position = Vector2(clock.stage_width/2.0 + scratch_x, clock.stage_height/2.0 - scratch_y)
 	if has_node("Speech"):
 		get_node("Speech").global_position = position + Vector2(15, -40)
 	rotation_degrees = heading - 90.0 if style == "all around" else 0.0
@@ -53,6 +84,7 @@ func refresh() -> void:
 	if outfits.is_empty():
 		return
 	var outfit: Array = outfits[costume]
+	outfit_is_svg = outfit[5] if outfit.size()>5 else false
 	texture = outfit[0]
 	offset = texture.get_size() * 0.5 - Vector2(outfit[1], outfit[2])
 	if flip_h:
@@ -72,17 +104,21 @@ func turn_to(angle: float) -> void:
 func switch_costume(value: Variant) -> void:
 	if outfits.is_empty():
 		return
-	if value is String:
+	if not (value is int or value is float):
+		var label:=text_of(value)
 		for i in outfits.size():
-			if outfits[i][4] == value:
+			if outfits[i][4] == label:
 				costume = i
 				return
 		if value == "next costume" or value == "previous costume":
 			costume = posmod(costume + (1 if value == "next costume" else -1), outfits.size())
 			return
-		if not value.is_valid_float():
+		if is_nan(raw_number(value)) or (value is String and value.strip_edges().is_empty()):
 			return
-	costume = posmod(int(scratch_round(number(value))) - 1, outfits.size())
+	var index:=scratch_round(raw_number(value)-1)
+	if not is_finite(index):
+		index=0
+	costume=int(fposmod(index,float(outfits.size())))
 
 # JavaScript Number conversion used by the pinned TurboWarp VM. Keep raw NaN
 # for comparisons; arithmetic casts alone replace it with zero.
@@ -169,14 +205,14 @@ static func scratch_round(value: float) -> float:
 	var base := floorf(value)
 	return base + 1.0 if value - base >= 0.5 else base
 
-static func list_index(items: Array,index: Variant) -> int:
+func list_index(items: Array,index: Variant) -> int:
 	return list_position(items.size(),index)
 
-static func list_get(items: Array, index: Variant) -> Variant:
+func list_get(items: Array, index: Variant) -> Variant:
 	var i := list_index(items, index)
 	return items[i] if i >= 0 else ""
 
-static func list_delete(items: Array, index: Variant) -> void:
+func list_delete(items: Array, index: Variant) -> void:
 	if index is String and index == "all":
 		items.clear()
 		return
@@ -184,7 +220,7 @@ static func list_delete(items: Array, index: Variant) -> void:
 	if i >= 0:
 		items.remove_at(i)
 
-static func list_replace(items: Array, index: Variant, value: Variant) -> void:
+func list_replace(items: Array, index: Variant, value: Variant) -> void:
 	var i := list_index(items, index)
 	if i >= 0:
 		items[i] = value
@@ -196,19 +232,56 @@ static func list_find(items: Array, value: Variant) -> int:
 	return 0
 
 func set_xy(x: float, y: float) -> void:
-	if not pen_is_down:
-		scratch_x = x
-		scratch_y = y
-		return
+	if _setup_complete and self==stage: return
+	if _setup_complete and clock.renderer_semantics and clock.renderer_fencing:
+		var position_values:=fenced_position(x,y)
+		x=position_values[0];y=position_values[1]
 	var previous := Vector2(scratch_x, scratch_y)
 	_moving_pair = true
 	scratch_x = x
 	scratch_y = y
 	_moving_pair = false
-	pen_move(previous)
+	if pen_is_down: pen_move(previous)
+
+func fenced_position(x: float,y: float) -> Array:
+	if not texture or size_percent==0: return [x,y]
+	refresh()
+	collision_matrix_cache=Collision.matrix(self)
+	var aabb:=Collision.raw_bounds(self)
+	var inset:=floorf(minf(aabb[2]-aabb[0],aabb[3]-aabb[1])/2)
+	var sx: float=clock.stage_width/2.0-minf(15,inset)
+	var sy: float=clock.stage_height/2.0-minf(15,inset)
+	var old_x:=scratch_x if clock.high_quality else scratch_round(scratch_x)
+	var old_y:=scratch_y if clock.high_quality else scratch_round(scratch_y)
+	var dx:=x-old_x
+	var dy:=y-old_y
+	if aabb[2]+dx < -sx: x=ceilf(old_x-(sx+aabb[2]))
+	elif aabb[0]+dx > sx: x=floorf(old_x+(sx-aabb[0]))
+	if aabb[3]+dy < -sy: y=ceilf(old_y-(sy+aabb[3]))
+	elif aabb[1]+dy > sy: y=floorf(old_y+(sy-aabb[1]))
+	return [x,y]
+
+func set_sprite_size(value: float) -> void:
+	if self==stage: return
+	if clock.renderer_semantics and not outfits.is_empty():
+		var outfit:Array=outfits[costume]
+		var width:float=outfit[0].get_width()/float(outfit[3])
+		var height:float=outfit[0].get_height()/float(outfit[3])
+		if width>0 and height>0:
+			var minimum:=minf(1,maxf(5/width,5/height)) if clock.renderer_fencing else 0.0
+			var maximum:=minf(1.5*clock.stage_width/width,1.5*clock.stage_height/height) if clock.renderer_fencing else INF
+			value=clampf(value/100,minimum,maximum)*100
+	size_percent=value
+
+func set_sprite_visible(value: bool) -> void:
+	if self==stage: return
+	visible=value
+	if value: clock.mark_redraw()
 
 func key_pressed(key: Variant) -> bool:
 	var key_name := text_of(key).to_lower()
+	if clock.replay_enabled:
+		return not clock.replay_keys.is_empty() if key_name=="any" else clock.replay_keys.has(key_name)
 	var special := {"up arrow": KEY_UP, "down arrow": KEY_DOWN, "left arrow": KEY_LEFT, "right arrow": KEY_RIGHT, "space": KEY_SPACE, "enter": KEY_ENTER}
 	if key_name == "any":
 		return not clock.keys_down.is_empty()
@@ -240,7 +313,9 @@ func say_message(message: Variant, kind := "say") -> int:
 
 func clear_speech(usage: int) -> void:
 	if usage == speech_usage:
-		say_message("",speech_kind)
+		speech_usage+=1
+		var label=get_node_or_null("Speech")
+		if label: label.text=""
 
 # Visual state is per actor, while the pen surface is shared by the whole stage.
 var effects := {"color": 0.0, "fisheye": 0.0, "whirl": 0.0, "pixelate": 0.0, "mosaic": 0.0, "brightness": 0.0, "ghost": 0.0}
@@ -260,11 +335,13 @@ func set_effect(effect: String, value: float, relative := false) -> void:
 		material = shader_material
 		refresh()
 	material.set_shader_parameter("hue_shift" if effect == "color" else effect, effects[effect])
+	if visible and clock: clock.mark_redraw()
 
 func clear_effects() -> void:
 	for effect in effects:
 		effects[effect] = 0.0
 	material = null
+	if visible and clock: clock.mark_redraw()
 
 var pen_is_down := false
 var pen_diameter := 1.0
@@ -486,22 +563,21 @@ static func scratch_integer(value: Variant) -> bool:
 	var n := number(value)
 	return n == floorf(n)
 
-static func scratch_random(a: Variant, b: Variant, ints: bool, floats: bool) -> float:
+func scratch_random(a: Variant, b: Variant, ints: bool, floats: bool) -> float:
 	var low := minf(number(a), number(b))
 	var high := maxf(number(a), number(b))
 	if low == high:
 		return low
 	if ints or (not floats and scratch_integer(a) and scratch_integer(b)):
-		return floorf(randf() * (high - low + 1.0)) + low
-	return lerpf(low, high, randf())
+		return floorf(clock.random_unit() * ((high + 1.0) - low)) + low
+	return clock.random_unit()*(high-low)+low
 
 func target_position(value: Variant) -> Variant:
 	var target_name := text_of(value)
 	if target_name == "_mouse_":
-		var mouse := get_viewport().get_mouse_position()
-		return Vector2(mouse.x - 240.0, 180.0 - mouse.y)
+		return clock.mouse_scratch
 	if target_name == "_random_":
-		return Vector2(scratch_round(480.0 * (randf() - 0.5)), scratch_round(360.0 * (randf() - 0.5)))
+		return Vector2(scratch_round(float(clock.stage_width) * (clock.random_unit() - 0.5)), scratch_round(float(clock.stage_height) * (clock.random_unit() - 0.5)))
 	for actor in clock.actors:
 		if actor.scratch_name == target_name:
 			return Vector2(actor.scratch_x, actor.scratch_y)
@@ -514,12 +590,12 @@ func go_to_target(value: Variant) -> void:
 
 func point_towards(value: Variant) -> void:
 	if value == "_random_":
-		turn_to(scratch_random(-179, 180, true, false))
+		turn_to(scratch_round(clock.random_unit()*360.0)-180.0)
 		return
 	var destination = target_position(value)
 	if destination is Vector2:
 		var delta: Vector2 = destination - Vector2(scratch_x, scratch_y)
-		turn_to(rad_to_deg(atan2(delta.x, delta.y)))
+		turn_to(90.0-rad_to_deg(atan2(delta.y, delta.x)))
 
 # Bounding box of the current transformed costume. Alpha/shader-aware sensing
 # is deliberately not claimed by this approximation.
@@ -530,7 +606,7 @@ func costume_bounds() -> Rect2:
 func bounce_at_edge() -> void:
 	var bounds := costume_bounds()
 	var distance := [maxf(0.0, bounds.position.x), maxf(0.0, bounds.position.y),
-		maxf(0.0, 480.0 - bounds.end.x), maxf(0.0, 360.0 - bounds.end.y)]
+		maxf(0.0, clock.stage_width - bounds.end.x), maxf(0.0, clock.stage_height - bounds.end.y)]
 	var edge := distance.find(distance.min())
 	if distance[edge] > 0.0:
 		return
@@ -546,20 +622,21 @@ func bounce_at_edge() -> void:
 	turn_to(rad_to_deg(velocity.angle()) + 90.0)
 	# Fence by the transformed bounding box, not renderer-specific silhouette.
 	bounds = costume_bounds()
-	var dx := maxf(0.0, -bounds.position.x) - maxf(0.0, bounds.end.x - 480.0)
-	var dy := maxf(0.0, -bounds.position.y) - maxf(0.0, bounds.end.y - 360.0)
+	var dx := maxf(0.0, -bounds.position.x) - maxf(0.0, bounds.end.x - clock.stage_width)
+	var dy := maxf(0.0, -bounds.position.y) - maxf(0.0, bounds.end.y - clock.stage_height)
 	set_xy(scratch_x + dx, scratch_y - dy)
 
 static func scratch_mod(left: float, right: float) -> float:
 	if right == 0.0 or is_inf(left) or is_nan(left) or is_nan(right):
 		return NAN
 	var remainder := fmod(left,right)
-	return remainder + right if remainder*right < 0.0 else remainder
+	return remainder + right if remainder/right < 0.0 else remainder
 
 static func exact_float(bits: String) -> float:
 	return bits.hex_decode().decode_double(0)
 
 func copy_actor_state(other) -> void:
+	_setup_complete=false
 	pen_is_down = false
 	set_xy(other.scratch_x,other.scratch_y)
 	heading = other.heading
@@ -581,6 +658,7 @@ func copy_actor_state(other) -> void:
 	pen_is_down = other.pen_is_down
 	edge_states = other.edge_states.duplicate()
 	refresh()
+	_setup_complete=true
 
 func stop_audio() -> void:
 	audio_tokens.clear()
@@ -601,10 +679,11 @@ static func scratch_tan(angle: float) -> float:
 static func utf16_length(text: String) -> int:
 	return text.to_utf16_buffer().size() / 2
 
-static func letter_of(index: float, text: String) -> String:
-	if not is_finite(index):
+static func letter_of(index: Variant, text: String) -> String:
+	var numeric:=raw_number(index)
+	if not is_finite(numeric) or numeric<1 or numeric>9007199254740991.0:
 		return ""
-	var i := int(index) - 1
+	var i := int(numeric) - 1
 	if i < 0:
 		return ""
 	for c in text:
@@ -628,17 +707,17 @@ static func list_contents(items: Array) -> String:
 		one_character = one_character and utf16_length(text) == 1
 	return ("" if one_character else " ").join(texts)
 
-static func list_insert(items: Array,index: Variant,value: Variant) -> void:
+func list_insert(items: Array,index: Variant,value: Variant) -> void:
 	var i := list_position(items.size()+1,index)
 	if i >= 0:
 		items.insert(i,value)
 
-static func list_position(length: int,index: Variant) -> int:
+func list_position(length: int,index: Variant) -> int:
 	if index is String:
 		if index == "last":
 			return length - 1
 		if index == "random" or index == "any":
-			return randi_range(0,length-1) if length>0 else -1
+			return floori(clock.random_unit()*length) if length>0 else -1
 	var n := number(index)
 	if not is_finite(n) or n < 1.0 or n >= float(length)+1.0:
 		return -1
@@ -705,3 +784,14 @@ static func calendar_value(field: String) -> float:
 	if field == "date":
 		return float(now.day)
 	return float(now.get(field,0))
+
+
+static func scratch_asin(value: float) -> float:
+	return NAN if absf(value)>1 else asin(value)*180.0/PI
+
+static func scratch_acos(value: float) -> float:
+	return NAN if absf(value)>1 else acos(value)*180.0/PI
+
+static func limit_precision(value: float) -> float:
+	var rounded:=scratch_round(value)
+	return rounded if absf(value-rounded)<1e-9 else value

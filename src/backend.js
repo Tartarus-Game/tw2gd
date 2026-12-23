@@ -8,7 +8,7 @@ function literal(value) {
     if (Object.is(value, -0)) return '-0.0';
     // Godot can parse long decimal tokens one ULP away from the Scratch JS
     // double. Preserve the actual payload for high-magnitude numeric data.
-    if (Math.abs(value) >= 1e15) {
+    if (Math.abs(value) >= 1e15 || (!Number.isInteger(value) && (String(value).includes('e') || String(value).replace(/[^0-9]/g,'').length>16))) {
       const bytes = Buffer.alloc(8);
       bytes.writeDoubleLE(value);
       return `exact_float("${bytes.toString('hex')}")`;
@@ -171,8 +171,10 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         return `scratch_round(cos(PI * ${expr(a.value)} / 180.0) * 1.0e10) / 1.0e10`;
       case 'op.tan':
         return `scratch_tan(${expr(a.value)})`;
-      case 'op.asin': case 'op.acos': case 'op.atan':
-        return `(${op.slice(3)}(${expr(a.value)}) * 180.0 / PI)`;
+      case 'op.asin': case 'op.acos':
+        return `scratch_${op.slice(3)}(${expr(a.value)})`;
+      case 'op.atan':
+        return `(atan(${expr(a.value)}) * 180.0 / PI)`;
       case 'op.ln':
         return `log(${expr(a.value)})`;
       case 'op.log':
@@ -182,7 +184,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       case 'op.10^':
         return `pow(10.0, ${expr(a.value)})`;
       case 'op.letterOf':
-        return `letter_of(${expr(a.letter)}, ${expr(a.string)})`;
+        return `letter_of(${expr(a.letter.opcode==='cast.toInteger'?a.letter.inputs.target:a.letter)}, ${expr(a.string)})`;
       case 'list.contents':
         return `list_contents(${ref(a.list)})`;
       case 'sensing.year': case 'sensing.month': case 'sensing.date':
@@ -196,10 +198,14 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         if (a.opcode === 'event_whengreaterthan') {
           const menu = a.fields.WHENGREATERTHANMENU;
           const threshold = expr(a.inputs.VALUE);
-          if (menu === 'TIMER') return `(float(clock.frame - clock.timer_start) / Engine.physics_ticks_per_second > number(${threshold}))`;
+          if (menu === 'TIMER') return `(clock.timer_value() > number(${threshold}))`;
           if (menu === 'LOUDNESS') return error(a.opcode, 'Microphone loudness input not implemented');
         }
         return error(a.opcode || op);
+      case 'cast.toColor': return `Collision.rgb(${expr(a.target)})`;
+      case 'sensing.touching': return `Collision.touching_object(self, ${expr(a.object)})`;
+      case 'sensing.touchingColor': return `Collision.touching_color(self, ${expr(a.color)})`;
+      case 'sensing.colorTouchingColor': return `Collision.touching_color(self, ${expr(a.target)}, ${expr(a.mask)})`;
       case 'sensing.distance':
         return `distance_to_target(${expr(a.target)})`;
       case 'sensing.of.backdropNumber': return 'float(stage.costume + 1)';
@@ -234,23 +240,23 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       case 'list.contains':
         return `(list_find(${ref(a.list)}, ${expr(a.item)}) > 0)`;
       case 'motion.x':
-        return 'scratch_x';
+        return 'limit_precision(scratch_x)';
       case 'motion.y':
-        return 'scratch_y';
+        return 'limit_precision(scratch_y)';
       case 'motion.direction':
         return 'heading';
       case 'mouse.x':
-        return '(get_viewport().get_mouse_position().x - 240.0)';
+        return 'clock.mouse_scratch.x';
       case 'mouse.y':
-        return '(180.0 - get_viewport().get_mouse_position().y)';
+        return 'clock.mouse_scratch.y';
       case 'mouse.down':
-        return 'Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)';
+        return 'clock.mouse_down_state';
       case 'keyboard.pressed':
         return 'key_pressed(' + expr(a.key) + ')';
       case 'timer.get':
-        return '(float(clock.frame - clock.timer_start) / Engine.physics_ticks_per_second)';
+        return 'clock.timer_value()';
       case 'looks.size':
-        return 'size_percent';
+        return 'scratch_round(size_percent)';
       case 'looks.costumeNumber':
         return 'float(costume + 1)';
       case 'looks.backdropNumber':
@@ -467,13 +473,17 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           else if (a.opcode === 'sound_cleareffects') emit('clear_sound_effects()');
           else if (a.opcode === 'sound_seteffectto' || a.opcode === 'sound_changeeffectby') {
             emit(`set_sound_effect(${literal(a.fields.EFFECT.toLowerCase())}, number(${expr(inputs.VALUE)}), ${a.opcode === 'sound_changeeffectby'})`);
-            emit('await clock.wait_thread_seconds(_ctx, 0.0, false)');
-            emit('if _ctx.stopped: '+finish());
+            emit('if clock.misc_limits:');
+            emit('    await clock.wait_thread_seconds(_ctx, 0.0, false)');
+            emit('    if _ctx.stopped: '+finish());
+            emit('else: clock.mark_redraw(true)');
           }
           else if (a.opcode === 'sound_setvolumeto' || a.opcode === 'sound_changevolumeby') {
             emit(`set_sound_volume(number(${expr(inputs.VOLUME)}), ${a.opcode === 'sound_changevolumeby'})`);
-            emit('await clock.wait_thread_seconds(_ctx, 0.0, false)');
-            emit('if _ctx.stopped: '+finish());
+            emit('if clock.misc_limits:');
+            emit('    await clock.wait_thread_seconds(_ctx, 0.0, false)');
+            emit('    if _ctx.stopped: '+finish());
+            emit('else: clock.mark_redraw(true)');
           }
           else if (a.opcode === 'looks_sayforsecs' || a.opcode === 'looks_thinkforsecs') {
             const token = name('bubble_', 'usage');
@@ -551,16 +561,16 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           emit('say_message(' + expr(a.message) + ', ' + literal(b.opcode.slice(6)) + ')');
           break;
         case 'looks.show':
-          emit('show()');
+          emit('set_sprite_visible(true)');
           break;
         case 'looks.hide':
-          emit('hide()');
+          emit('set_sprite_visible(false)');
           break;
         case 'looks.setSize':
-          emit(`size_percent = ${expr(a.size)}`);
+          emit(`set_sprite_size(${expr(a.size)})`);
           break;
         case 'looks.changeSize':
-          emit(`size_percent += ${expr(a.size)}`);
+          emit(`set_sprite_size(size_percent+${expr(a.size)})`);
           break;
         case 'looks.nextCostume':
           emit('costume = (costume + 1) % outfits.size()');
@@ -580,7 +590,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     );
   const outfits = t.costumes.map(
     (c, i) =>
-      `[preload("res://${c.file}"), ${literal(c.rotationCenterX ?? 0)}, ${literal(c.rotationCenterY ?? 0)}, ${literal(c.bitmapResolution || 1)}, ${literal(c.name)}]`,
+      `[preload("res://${c.file}"), ${literal(c.rotationCenterX ?? 0)}, ${literal(c.rotationCenterY ?? 0)}, ${literal(c.bitmapResolution || 1)}, ${literal(c.name)}, ${c.dataFormat.toLowerCase()==='svg'}]`,
   );
   lines.push(
     '',
@@ -644,6 +654,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     exprEmit = null;
     current = s.id;
     let fn = s.fn;
+    let edgePredicate = null;
     if (!s.variant) {
       if (s.event === 'event_whenflagclicked') {
         fn = name('on_', 'green_flag');
@@ -664,7 +675,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         fn = name('on_', 'edge');
         const predicate = s.body[0];
         if (predicate?.opcode !== 'hat.edge') error(s.event, 'Missing edge predicate');
-        else edgeHats.push([s.id,fn,expr(predicate.inputs.condition)]);
+        else { edgePredicate=expr(predicate.inputs.condition); edgeHats.push([s.id,fn,edgePredicate]); }
       } else if (scheduled && s.event === 'event_whenbackdropswitchesto') {
         fn = name('on_backdrop_', s.backdrop || 'backdrop');
         backdropHats.push([s.backdrop || '',s.id,fn]);

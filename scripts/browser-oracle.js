@@ -1,0 +1,48 @@
+// Exercise the real pinned TurboWarp VM and renderer on a locally supplied
+// native/Pen SB3. For game input, provide explicit logical-frame events.
+// This test never uploads its project or observation data.
+const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+const Zip=require('@turbowarp/jszip');
+const {chromium}=require(path.join(process.env.TW2GD_ORACLE_DEPS||'','playwright'));
+async function main(){
+  const [file,output,framesText='60',inputFile,seedText='123456789']=process.argv.slice(2);
+  const data=JSON.parse(await (await Zip.loadAsync(await fs.readFile(file))).file('project.json').async('string'));
+  if((data.extensions||[]).some(x=>x!=='pen'))throw Error('Only native/Pen projects may run in this oracle');
+  const input=inputFile?JSON.parse(await fs.readFile(inputFile,'utf8')):[];
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tw2gd-render-run-'));
+  await fs.copyFile(process.env.TW2GD_ORACLE_BUNDLE,path.join(dir,'oracle.js'));
+  await fs.writeFile(path.join(dir,'index.html'),'<!doctype html><canvas id="stage" width="480" height="360"></canvas><input type=file id="source"><script src="oracle.js"></script>');
+  const browser=await chromium.launch({executablePath:process.env.TW2GD_CHROMIUM,args:['--no-sandbox','--disable-dev-shm-usage','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--autoplay-policy=no-user-gesture-required']});
+  await fs.writeFile(output,'');
+  try{
+    const page=await browser.newPage();
+    await page.route('**/*',route=>/^(file:|blob:|data:)/.test(route.request().url())?route.continue():route.abort());
+    await page.goto('file://'+path.join(dir,'index.html'));
+    await page.locator('#source').setInputFiles(path.resolve(file));
+    await page.exposeBinding('__saveFrame',async(_,row,rng)=>fs.appendFile(output,JSON.stringify({frame:row[0],state:row[1],rng})+'\n'));
+    const outcome=await page.evaluate(async({frames,input,initialSeed})=>{
+      const {VM,Render,Storage,AudioEngine,BitmapAdapter}=window.TW2GDOracle;
+      let seed=initialSeed>>>0,frame=0,number=0,pending=[];
+      globalThis.__tw2gdRandom=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;let value=seed/4294967296;pending.push([frame,number++,value]);return value;};
+      const vm=new VM(),renderer=new Render(document.getElementById('stage'));
+      vm.attachRenderer(renderer);vm.attachStorage(new Storage());vm.attachV2BitmapAdapter(new BitmapAdapter());
+      vm.attachAudioEngine(new AudioEngine());
+      await vm.loadProject(await document.getElementById('source').files[0].arrayBuffer());
+      const rt=vm.runtime; const fps=rt.frameLoop.framerate;
+      rt.updateCurrentMSecs=()=>{rt.currentMSecs=Math.round(frame*1000/fps)};
+      rt.updateCurrentMSecs();seed=initialSeed>>>0;number=0;pending=[];vm.greenFlag();
+      for(frame=0;frame<frames;frame++){
+        for(const e of input.filter(e=>e[0]===frame)){
+          if(e[1]==='key')vm.postIOData('keyboard',{key:({'left arrow':'ArrowLeft','right arrow':'ArrowRight','up arrow':'ArrowUp','down arrow':'ArrowDown',space:' '})[e[2]]||e[2],isDown:e[3]});
+          if(e[1]==='mouse')vm.postIOData('mouse',{x:e[2]+rt.stageWidth/2,y:rt.stageHeight/2-e[3],canvasWidth:rt.stageWidth,canvasHeight:rt.stageHeight,isDown:e[4]});
+        }
+        rt._step();await new Promise(resolve=>setTimeout(resolve,0));
+        const state=rt.targets.map(t=>({name:t.getName(),state:{x:t.x,y:t.y,variables:Object.fromEntries(Object.entries(t.variables).filter(([,v])=>v.type===''||v.type==='list').map(([k,v])=>[k,structuredClone(v.value)]))},direction:t.direction,size:t.size,visible:t.visible,costume:t.currentCostume,effects:{...t.effects}}));
+        await window.__saveFrame([frame,state],pending);pending=[];
+      }
+      return {fps,width:rt.stageWidth,height:rt.stageHeight,hq:renderer.useHighQualityRender,runtimeOptions:rt.runtimeOptions,frames,randomDraws:number};
+    },{frames:Number(framesText),input,initialSeed:Number(seedText)});
+    console.log(JSON.stringify(outcome));
+  }finally{await browser.close();await fs.rm(dir,{recursive:true,force:true});}
+}
+main().catch(err=>{console.error(err);process.exitCode=1});

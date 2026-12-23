@@ -83,4 +83,31 @@ function normalizeWav(bytes) {
   header.writeUInt32LE(count * 2, 40);
   return Buffer.concat([header, pcm.subarray(0, count * 2)]);
 }
-module.exports = { normalizeWav };
+// Scratch projects can contain media imported through tools that preserve a
+// misleading extension. Godot's importers dispatch by real container.
+function soundContainer(bytes, declared) {
+  if (bytes.length >= 12 && bytes.toString('ascii',0,4)==='RIFF' && bytes.toString('ascii',8,12)==='WAVE') return 'wav';
+  if (bytes.length >= 32 && bytes.toString('ascii',0,4)==='OggS' && bytes.subarray(0,128).includes(Buffer.from('vorbis'))) return 'ogg';
+  if (bytes.length >= 12 && bytes.toString('ascii',4,8)==='ftyp') return 'mp4';
+  if (bytes.length >= 3 && bytes.toString('ascii',0,3)==='ID3') return 'mp3';
+  if (bytes.length >= 4 && bytes[0]===0xff && (bytes[1]&0xe0)===0xe0 && (bytes[1]&0x06)!==0 && (bytes[2]&0xf0)!==0xf0) return 'mp3';
+  return declared;
+}
+// Godot cannot import AAC/MP4 as an audio resource. Decode the audio stream
+// into PCM without changing channel count or sample rate; discard only video.
+function decodeAudioContainer(bytes, container) {
+  const fs=require('node:fs');
+  const os=require('node:os');
+  const path=require('node:path');
+  const {spawnSync}=require('node:child_process');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tw2gd-audio-'));
+  try {
+    const input=path.join(dir,'input.'+container), output=path.join(dir,'decoded.wav');
+    fs.writeFileSync(input,bytes);
+    const p=spawnSync(process.env.FFMPEG||'ffmpeg',['-nostdin','-v','error','-i',input,'-map','0:a:0','-c:a','pcm_s16le',output],{encoding:'utf8',timeout:120000});
+    if(p.error)throw Error('FFmpeg required to decode '+container+': '+p.error.message);
+    if(p.status!==0)throw Error('FFmpeg decode failed: '+p.stderr.slice(0,500));
+    return normalizeWav(fs.readFileSync(output));
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+}
+module.exports = { normalizeWav, soundContainer, decodeAudioContainer };

@@ -226,7 +226,7 @@ function managedSource(kernels) {
     '    }',
     '    private static double Mod(double left, double right) {',
     '        double remainder = Finite(left % right);',
-    '        return remainder * right < 0d ? remainder + right : remainder;',
+    '        return remainder / right < 0d ? remainder + right : remainder;',
     '    }',
   ];
   for (const k of kernels) {

@@ -20,13 +20,22 @@ var current_thread: ScriptThread
 var redraw_requested := false
 var clone_count := 0
 var work_started := 0
+var edge_polling := false
+
+func timer_value() -> float:
+	var timer_frame := maxi(0,frame-1) if edge_polling else frame
+	return (roundf(timer_frame*1000.0/Engine.physics_ticks_per_second)-roundf(timer_start*1000.0/Engine.physics_ticks_per_second))/1000.0
 
 func _ready() -> void:
+	initialize_rng()
+	initialize_input()
 	actors = get_children()
 	executable_actors = actors.duplicate()
+	executable_actors.sort_custom(func(a,b): return a.z_index<b.z_index)
 	for actor in actors:
 		actor.initialize()
 	initialize_monitors()
+	apply_replay_input()
 	for actor in _reverse_actors():
 		actor.green_flag()
 	run_frame()
@@ -34,6 +43,7 @@ func _ready() -> void:
 
 func _physics_process(_delta: float) -> void:
 	frame += 1
+	apply_replay_input()
 	tick.emit() # compatibility-only native engine callbacks (e.g. audio)
 	run_frame()
 	_observe()
@@ -44,7 +54,7 @@ func _reverse_actors() -> Array:
 	return result
 
 func mark_redraw(force := false) -> void:
-	if force or DisplayServer.get_name() != "headless":
+	if force or renderer_semantics:
 		redraw_requested = true
 
 func enqueue(actor: Node, site: String, callback: Callable, restart: bool):
@@ -105,8 +115,10 @@ func _step(job: ScriptThread) -> bool:
 func run_frame() -> void:
 	process_test_answers()
 	redraw_requested = false
+	edge_polling = true
 	for actor in _reverse_actors():
 		actor.poll_hats()
+	edge_polling = false
 	var started := Time.get_ticks_usec()
 	work_started = started
 	var rounds := 0
@@ -128,7 +140,7 @@ func run_frame() -> void:
 					cancel_thread(orphan)
 		threads = threads.filter(func(job): return active(job))
 		rounds += 1
-		if not stepped or redraw_requested or Time.get_ticks_usec() - started >= 25000 or rounds >= 10000:
+		if not stepped or redraw_requested or Time.get_ticks_usec() - started >= 750000.0 / Engine.physics_ticks_per_second or rounds >= 10000:
 			break
 
 func yield_thread(job: ScriptThread) -> void:
@@ -305,7 +317,7 @@ func switch_backdrop(value: Variant) -> Array:
 				stage.costume = posmod(stage.costume-1,stage.outfits.size())
 			elif value == "random backdrop":
 				if stage.outfits.size() > 1:
-					var random_index := randi_range(0,stage.outfits.size()-2)
+					var random_index := floori(random_unit()*(stage.outfits.size()-1))
 					stage.costume = random_index if random_index < stage.costume else random_index+1
 			else:
 				stage.switch_costume(value)
