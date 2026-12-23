@@ -20,11 +20,12 @@ async function main(){
     await page.goto('file://'+path.join(dir,'index.html'));
     await page.locator('#source').setInputFiles(path.resolve(file));
     await page.exposeBinding('__saveFrame',async(_,row,rng)=>fs.appendFile(output,JSON.stringify({frame:row[0],state:row[1],rng})+'\n'));
-    const outcome=await page.evaluate(async({frames,input,initialSeed})=>{
+    const outcome=await page.evaluate(async({frames,input,initialSeed,forceCPU})=>{
       const {VM,Render,Storage,AudioEngine,BitmapAdapter}=window.TW2GDOracle;
       let seed=initialSeed>>>0,frame=0,number=0,pending=[];
       globalThis.__tw2gdRandom=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;let value=seed/4294967296;pending.push([frame,number++,value]);return value;};
       const vm=new VM(),renderer=new Render(document.getElementById('stage'));
+      if(forceCPU)renderer.setUseGpuMode(Render.UseGpuModes.ForceCPU);
       vm.attachRenderer(renderer);vm.attachStorage(new Storage());vm.attachV2BitmapAdapter(new BitmapAdapter());
       vm.attachAudioEngine(new AudioEngine());
       await vm.loadProject(await document.getElementById('source').files[0].arrayBuffer());
@@ -41,7 +42,7 @@ async function main(){
         await window.__saveFrame([frame,state],pending);pending=[];
       }
       return {fps,width:rt.stageWidth,height:rt.stageHeight,hq:renderer.useHighQualityRender,runtimeOptions:rt.runtimeOptions,frames,randomDraws:number};
-    },{frames:Number(framesText),input,initialSeed:Number(seedText)});
+    },{frames:Number(framesText),input,initialSeed:Number(seedText),forceCPU:process.env.TW2GD_ORACLE_FORCE_CPU==='1'});
     console.log(JSON.stringify(outcome));
   }finally{await browser.close();await fs.rm(dir,{recursive:true,force:true});}
 }

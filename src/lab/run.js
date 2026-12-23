@@ -18,7 +18,7 @@ function choose(results) {
 
 async function run(buffer, out, saved) {
   const source = await prepare(buffer);
-  const baseline = await emit(source, { simplify: false });
+  const baseline = await emit(source, { simplify: false,readability:false });
   const meta = contract(baseline.ir, buffer);
   const summaries = effects(baseline.ir);
   const recording = saved ?? { meta, events: record(buffer, meta.entry) };
@@ -39,7 +39,7 @@ async function run(buffer, out, saved) {
       const row = { name, profile };
       results.push(row);
       try {
-        const project = await emit(source, { profile, probe: true });
+        const project = await emit(source, { profile, probe: true,readability:false });
         if (project.ir.errors.length) throw Error(JSON.stringify(project.ir.errors));
         const dir = path.join(temp, name);
         await writeProject(dir, project);
@@ -59,7 +59,7 @@ async function run(buffer, out, saved) {
           row.firstClosureDifference = closureDiff.index;
         } else {
           row.closuresMatched = inputs.length;
-          const clean = await emit(source, { profile });
+          const clean = await emit(source, { profile,readability:false });
           if (clean.ir.errors.length) throw Error(JSON.stringify(clean.ir.errors));
           row.status = 'match';
           row.scriptBytes = [...clean.files]
@@ -88,7 +88,7 @@ async function run(buffer, out, saved) {
   };
   await save('report.json', report);
   if (!winner) throw Error('Baseline did not match. No project selected.');
-  await writeProject(path.join(out, 'project'), await emit(source, { profile: winner.profile }));
+  await writeProject(path.join(out, 'project'), await emit(source, { profile: winner.profile,readability:false }));
   return report;
 }
 

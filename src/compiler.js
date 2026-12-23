@@ -5,7 +5,10 @@ const { needsScheduler } = require('./scheduling');
 const { normalizeWav, soundContainer, decodeAudioContainer } = require('./audio');
 const { resolveProfile } = require('./profiles');
 const { load, lower } = require('./frontend');
-const { actor, bindings, symbols } = require('./backend');
+const { resolveNames } = require('./names');
+const { stateTypes } = require('./analysis');
+const { resolveReadability } = require('./readability');
+const { actor, assetSource, bindings, symbols } = require('./backend');
 
 async function prepare(buffer) {
   const source = await load(buffer);
@@ -25,10 +28,15 @@ async function compile(buffer, options) {
 // Every candidate starts from the same TW trees. Diagnostics are local to one emission.
 async function emit(source, options = {}) {
   const profile = resolveProfile(options);
+  const readability = resolveReadability(options.readability);
+  const sourceMap = {format:"tw2gd/source-map-1",readability,actors:[]};
   const ir = { ...source.ir, errors: [...source.ir.errors] };
   const files = new Map();
   const targets = ir.targets.slice().sort((a, b) => Number(b.stage) - Number(a.stage));
-  const globals = bindings(targets[0]);
+  const types = stateTypes(targets);
+  const reserved = new Set([...((await fs.readFile(path.join(__dirname,'../runtime/actor.gd'),'utf8')).matchAll(/^(?:static )?(?:func|var|const) (\w+)/gm))].map(m=>m[1]));
+  const aliases=resolveNames(targets,options.names,reserved);
+  const globals = bindings(targets[0],aliases.get(targets[0].name));
   const scheduled = needsScheduler(ir);
   function colorSensing(node) {
     if (!node || typeof node !== 'object') return false;
@@ -92,16 +100,24 @@ async function emit(source, options = {}) {
       }
       sounds.push({ ...sound, file });
     }
+    const metadata = {target:t.name, file:stem + '.gd', assets:'metadata/' + stem + '_assets.gd'};
+    if(readability.splitAssets) files.set(metadata.assets,assetSource({...t,costumes,sounds}));
+    else delete metadata.assets;
     const script = actor(
       { ...t, costumes, sounds },
-      t.stage ? globals : bindings(t),
+      t.stage ? globals : bindings(t,aliases.get(t.name)),
       globals,
       ir.errors,
       profile,
       options.probe,
       hot?.perTarget.get(t),
       scheduled,
+      readability,
+      metadata,
+      types,
+      aliases.get(t.name),
     );
+    if(readability.sourceMap)sourceMap.actors.push(metadata);
     files.set(stem + '.gd', script);
     resources.push(`[ext_resource type="Script" path="res://${stem}.gd" id="${i + 2}"]`);
     nodes.push(
@@ -112,6 +128,7 @@ async function emit(source, options = {}) {
     );
   }
   if (ir.errors.length) return { ir, files: new Map() };
+  if(readability.sourceMap)files.set('source-map.json',JSON.stringify(sourceMap,null,2)+'\n');
   files.set('main.tscn', [...resources, '', ...nodes, ''].join('\n'));
   for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd', 'collision.gd'])
     files.set(file, await fs.readFile(path.join(__dirname, '../runtime', file)));

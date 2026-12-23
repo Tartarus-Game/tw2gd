@@ -795,3 +795,33 @@ static func scratch_acos(value: float) -> float:
 static func limit_precision(value: float) -> float:
 	var rounded:=scratch_round(value)
 	return rounded if absf(value-rounded)<1e-9 else value
+
+# Scratch degree trigonometry deliberately rounds at ten decimal places.
+static func scratch_sin(value: float) -> float:
+	return scratch_round(sin(PI * value / 180.0) * 1.0e10) / 1.0e10
+
+static func scratch_cos(value: float) -> float:
+	return scratch_round(cos(PI * value / 180.0) * 1.0e10) / 1.0e10
+
+# Explicit, composable Scratch arithmetic in otherwise ordinary GDScript.
+# These helpers retain coercion of strings and NaN at every block boundary.
+static func scratch_add(a: Variant, b: Variant) -> float:
+	return number(a) + number(b)
+
+static func scratch_subtract(a: Variant, b: Variant) -> float:
+	return number(a) - number(b)
+
+static func scratch_multiply(a: Variant, b: Variant) -> float:
+	return number(a) * number(b)
+
+static func scratch_divide(a: Variant, b: Variant) -> float:
+	return number(a) / number(b)
+
+static func scratch_equal(a: Variant, b: Variant) -> bool:
+	return compare(a, b) == 0
+
+static func scratch_less(a: Variant, b: Variant) -> bool:
+	return compare(a, b) < 0
+
+static func scratch_greater(a: Variant, b: Variant) -> bool:
+	return compare(a, b) > 0

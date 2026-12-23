@@ -1,5 +1,6 @@
 const { InputType } = require('scratch-vm/src/compiler/enums');
-const { numericParameters } = require('./analysis');
+const { numericParameters, contextFreeProcedures, commandProcedures, numericArgumentUse } = require('./analysis');
+const { wrapLines } = require('./readability');
 const quote = JSON.stringify;
 function literal(value) {
   if (Array.isArray(value)) return '[' + value.map(literal).join(', ') + ']';
@@ -36,20 +37,31 @@ function symbols() {
     return result;
   };
 }
-function bindings(target) {
+function bindings(target, aliases) {
   const name = symbols();
-  return new Map(target.vars.map((v) => [v.id, name(v.type === 'list' ? 'list_' : 'v_', v.name)]));
+  return new Map(target.vars.map((v) => [v.id, aliases?.variables.get(v.id) || name(v.type === 'list' ? 'list_' : 'v_', v.name)]));
 }
 
-function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map(), scheduled = false) {
+function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map(), scheduled = false, readability = {}, metadata = {}, types = null, aliases = null) {
   const lines = ['extends "res://actor.gd"', ''];
   const name = symbols();
-  const procs = new Map(t.procedures.map((p) => [p.variant, { ...p, fn: name('proc_', p.name) }]));
+  const free = readability.contextFreeProcedures ? contextFreeProcedures(t) : new Set();
+  const commands=readability.commandProcedures?commandProcedures(t):new Set();
+  const context = variant => scheduled && !free.has(variant);
+  if (readability.sourceMap) {
+    lines.push('# Actor: ' + quote(t.name), '# Original Scratch script and block locations: source-map.json', '');
+    metadata.functions = []; metadata.blocks = [];
+    metadata.variables = t.vars.map(v=>({id:v.id,label:v.name,name:locals.get(v.id)}));
+  }
+  if (readability.splitAssets) lines.push('const Assets = preload("res://' + metadata.assets + '")', '');
+  const procs = new Map(t.procedures.map((p) => [p.variant, { ...p, fn: aliases?.procedures.get(p.variant)?.name || name('proc_', p.name) }]));
   const flags = [],
     keyHats = [],
     clickHats = [],
     broadcastHats = [], cloneHats = [], backdropHats = [], edgeHats = [];
   const signatures = profile.numericParameters ? numericParameters(t) : new Map();
+  const numericUse = readability.numericArguments && !probe ? numericArgumentUse(t) : new Map();
+  const numericArg = (variant,i) => signatures.get(variant)?.[i] || numericUse.get(variant)?.[i];
   let params, current, owner;
   function error(opcode, reason = 'Unsupported TurboWarp IR') {
     errors.push({ target: t.name, block: current, opcode, reason });
@@ -62,7 +74,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     return (global ? 'stage.' : '') + ident;
   }
   let exprEmit;
-  const finish = () => owner.variant ? 'return ""' : 'return';
+  const finish = () => owner.variant && !commands.has(owner.variant) ? 'return ""' : 'return';
   function containsReporter(node) {
     if (!node || typeof node !== 'object') return false;
     if (node.opcode === 'procedures.call' && node.type !== undefined) return true;
@@ -80,15 +92,18 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     if (!scheduled && p.yields) return error('procedures.call','Yielding call requires scheduler');
     const recursive = scheduled && !owner.warp && owner.name === p.name;
     const capture = recursive || a.arguments.some(containsReporter);
-    const args = a.arguments.map(arg => capture ? freeze(expr(arg)) : expr(arg));
+    const args = a.arguments.map((arg,i) => {
+      const value=capture?freeze(expr(arg)):expr(arg);
+      return numericUse.get(p.variant)?.[i] && (!arg.type||(arg.type&~InputType.NUMBER)!==0) ? `number(${value})` : value;
+    });
     if (recursive) {
       exprEmit('await clock.yield_thread(_ctx)');
       exprEmit('if _ctx.stopped: '+finish());
     }
-    const call = `${p.yields ? 'await ' : ''}${p.fn}(${[...(scheduled?['_ctx']:[]),...args].join(', ')})`;
+    const call = `${p.yields ? 'await ' : ''}${p.fn}(${[...(context(p.variant)?['_ctx']:[]),...args].join(', ')})`;
     if (asInput) {
       const temp = freeze(call);
-      if (scheduled) exprEmit('if _ctx.stopped: '+finish());
+      if (context(p.variant)) exprEmit('if _ctx.stopped: '+finish());
       return temp;
     }
     return call;
@@ -130,9 +145,28 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       'op.or': 'or',
       'op.join': '+',
     };
-    if (Object.hasOwn(infix, op)) return `(${expr(a.left)} ${infix[op]} ${expr(a.right)})`;
+    if (Object.hasOwn(infix, op)) {
+      const helper={'op.add':'scratch_add','op.subtract':'scratch_subtract','op.multiply':'scratch_multiply','op.divide':'scratch_divide'}[op];
+      // Fold the explicit numeric coercions into a named operation. Keep
+      // plain infix math when the IR has already proved numeric operands.
+      if(readability.arithmeticHelpers && helper && !containsReporter(node)) {
+        const cast=x=>x.opcode==='cast.toNumber';
+        const safe=x=>cast(x)||(x.type && (x.type&~InputType.NUMBER)===0);
+        if((cast(a.left)||cast(a.right)) && safe(a.left) && safe(a.right)) {
+          const operand=x=>expr(cast(x)?x.inputs.target:x);
+          return `${helper}(${operand(a.left)}, ${operand(a.right)})`;
+        }
+      }
+      return `(${expr(a.left)} ${infix[op]} ${expr(a.right)})`;
+    }
     const cmp = { 'op.less': '<', 'op.greater': '>', 'op.equals': '==' };
-    if (Object.hasOwn(cmp, op)) return `compare(${expr(a.left)}, ${expr(a.right)}) ${cmp[op]} 0`;
+    if (Object.hasOwn(cmp, op)) {
+      const numeric=x=>(x.opcode==='constant'&&typeof x.inputs.value==='number'&&!Number.isNaN(x.inputs.value)) ||
+         (x.opcode==='var.get'&&types?.stable(t,x.inputs.variable));
+      if(readability.collapseCasts&&numeric(a.left)&&numeric(a.right))return `(${expr(a.left)} ${cmp[op]} ${expr(a.right)})`;
+      if(readability.arithmeticHelpers)return `scratch_${({ 'op.less':'less','op.greater':'greater','op.equals':'equal'})[op]}(${expr(a.left)}, ${expr(a.right)})`;
+      return `compare(${expr(a.left)}, ${expr(a.right)}) ${cmp[op]} 0`;
+    }
     const fn = {
       'op.round': 'scratch_round',
       'op.abs': 'absf',
@@ -155,9 +189,17 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       case 'control.counter': return 'float(clock.counter)';
       case 'sensing.answer': return 'clock.answer';
       case 'cast.toNumber':
+        if(readability.collapseCasts) {
+          const target=a.target;
+          // NUMBER (not NUMBER_OR_NAN) guarantees the conversion is identity.
+          if(target.opcode==='constant' && typeof target.inputs.value==='number' && !Number.isNaN(target.inputs.value))return expr(target);
+          if(target.opcode==='cast.toNumber')return expr(target);
+          if(target.opcode==='var.get' && types?.stable(t,target.inputs.variable))return expr(target);
+          if(target.type && (target.type&~InputType.NUMBER)===0 && ['cast.toInteger','op.length','list.length','list.indexOf','op.abs','op.floor','op.ceiling','op.round','op.add','op.subtract','op.multiply','op.divide','op.mod','op.random','op.sin','op.cos','op.tan','op.asin','op.acos','op.atan','op.sqrt','op.ln','op.log','op.e^','op.10^','motion.x','motion.y','motion.direction','looks.size','looks.costumeNumber','looks.backdropNumber','timer.get'].includes(target.opcode))return expr(target);
+        }
         if (
           a.target.opcode === 'procedures.argument' &&
-          signatures.get(owner.variant)?.[a.target.inputs.index]
+          numericArg(owner.variant,a.target.inputs.index)
         )
           return expr(a.target);
         return `number(${expr(a.target)})`;
@@ -166,8 +208,10 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       case 'cast.toBoolean':
         return `truth(${expr(a.target)})`;
       case 'op.sin':
+        if (readability.mathHelpers) return `scratch_sin(${expr(a.value)})`;
         return `scratch_round(sin(PI * ${expr(a.value)} / 180.0) * 1.0e10) / 1.0e10`;
       case 'op.cos':
+        if (readability.mathHelpers) return `scratch_cos(${expr(a.value)})`;
         return `scratch_round(cos(PI * ${expr(a.value)} / 180.0) * 1.0e10) / 1.0e10`;
       case 'op.tan':
         return `scratch_tan(${expr(a.value)})`;
@@ -277,6 +321,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     for (const b of blocks) {
       exprEmit = emit;
       current = b.blockId;
+      if (readability.sourceMap && current != null) metadata.blocks.push({id:current,owner:owner.variant||owner.id,line:lines.length+1});
       const a = b.inputs;
       switch (b.opcode) {
         case 'control.if':
@@ -346,7 +391,8 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
             const condition=expr(a.condition);
             exprEmit(`if ${condition}: break`);
             exprEmit=emit;
-          } else emit(`while not (${expr(a.condition)}):`);
+          } else if(readability.collapseCasts && a.condition.opcode==='op.not')emit(`while ${expr(a.condition.inputs.operand)}:`);
+          else emit(`while not (${expr(a.condition)}):`);
           emit('    '+yieldCode);
           if (scheduled) emit('    if _ctx.stopped: '+finish());
           break;
@@ -379,7 +425,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           break;
         case 'procedures.call':
           emit(procCall(a,false));
-          if(scheduled) emit('if _ctx.stopped: '+finish());
+          if(context(a.variant)) emit('if _ctx.stopped: '+finish());
           break;
         case 'procedures.return':
           if(owner.variant) emit('return '+expr(a.value));
@@ -398,9 +444,16 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         case 'control.counterIncr':
           emit('clock.counter += 1');
           break;
-        case 'var.set':
-          emit(`${ref(a.variable)} = ${expr(a.value)}`);
+        case 'var.set': {
+          const value=a.value;
+          const left=value.inputs?.left;
+          const read=left?.opcode==='cast.toNumber'?left.inputs.target:left;
+          const sign={'op.add':'+','op.subtract':'-','op.multiply':'*','op.divide':'/'}[value.opcode];
+          if(readability.collapseCasts && sign && read?.opcode==='var.get' && read.inputs.variable.id===a.variable.id && read.inputs.variable.scope===a.variable.scope && types?.stable(t,a.variable) && !containsReporter(value.inputs.right)) {
+            emit(`${ref(a.variable)} ${sign}= ${expr(value.inputs.right)}`);
+          } else emit(`${ref(a.variable)} = ${expr(value)}`);
           break;
+        }
         case 'list.add':
           emit(`${ref(a.list)}.append(${expr(a.item)})`);
           break;
@@ -584,10 +637,13 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     }
   }
 
-  for (const v of t.vars)
-    lines.push(
-      `var ${locals.get(v.id)}: ${v.type === 'list' ? 'Array' : 'Variant'} = ${literal(v.value)}`,
-    );
+  if (readability.sourceMap) lines.push('# Scratch variables (original scope and declaration order)');
+  for (const v of t.vars) {
+    const head = `var ${locals.get(v.id)}: ${v.type === 'list' ? 'Array' : (readability.typedState && types?.numericOwn(t,v.id)?'float':'Variant')} = `;
+    if (readability.formatData && Array.isArray(v.value) && literal(v.value).length > 100) {
+      lines.push(head+'[', ...v.value.map(x=>'    '+literal(x)+','), ']');
+    } else lines.push(head+literal(v.value));
+  }
   const outfits = t.costumes.map(
     (c, i) =>
       `[preload("res://${c.file}"), ${literal(c.rotationCenterX ?? 0)}, ${literal(c.rotationCenterY ?? 0)}, ${literal(c.bitmapResolution || 1)}, ${literal(c.name)}, ${c.dataFormat.toLowerCase()==='svg'}]`,
@@ -596,14 +652,15 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     '',
     'func initialize() -> void:',
     `    scratch_name = ${literal(t.name)}`,
-    `    setup(${[t.x, t.y, t.direction, t.size, t.rotationStyle || 'all around', t.visible].map(literal).join(', ')}, [${outfits.join(', ')}], ${t.currentCostume})`,
+    `    setup(${[t.x, t.y, t.direction, t.size, t.rotationStyle || 'all around', t.visible].map(literal).join(', ')}, ${readability.splitAssets?'Assets.costumes()':'['+outfits.join(', ')+']'}, ${t.currentCostume})`,
   );
   if (t.sounds?.length) {
     lines.push(
-      `    audio_library = [${t.sounds.map((s) => `[${literal(s.name)}, preload("res://${s.file}")]`).join(', ')}]`,
+      `    audio_library = ${readability.splitAssets?'Assets.sounds()':'['+t.sounds.map(s => `[${literal(s.name)}, preload("res://${s.file}")]`).join(', ')+']'}`,
     );
   }
   lines.push(`    sound_volume = ${literal(t.volume ?? 100)}`);
+  const glueStart = lines.length;
   lines.push('', 'func scalar_by_name(label: String) -> Variant:');
   for (const v of t.vars.filter(v=>v.type===''))
     lines.push(`    if label == ${literal(v.name)}: return ${locals.get(v.id)}`);
@@ -620,7 +677,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
   lines.push(
     '',
     'func snapshot() -> Dictionary:',
-    `    return {"x": scratch_x, "y": scratch_y, "variables": {${vars.join(', ')}}}`,
+    ...(readability.formatData ? ['    return {','        "x": scratch_x,','        "y": scratch_y,','        "variables": {',...vars.map(x=>'            '+x+','),'        },','    }'] : [`    return {"x": scratch_x, "y": scratch_y, "variables": {${vars.join(', ')}}}`]),
   );
   if (probe) {
     lines.push(
@@ -643,12 +700,13 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       if (p.yields) continue;
       lines.push(
         '    if variant == ' + quote(p.variant) + ':',
-        '        ' + p.fn + '(' + [...(scheduled?['null']:[]), ...p.args.map((_, i) => 'args[' + i + ']')].join(', ') + ')',
+        '        ' + p.fn + '(' + [...(context(p.variant)?['null']:[]), ...p.args.map((_, i) => 'args[' + i + ']')].join(', ') + ')',
         '        return',
       );
     }
     lines.push('    push_error("Unknown synchronous procedure: " + variant)');
   }
+  const monitorGlue = readability.formatData ? lines.splice(glueStart) : [];
   for (const s of [...t.scripts, ...procs.values()]) {
     owner = s;
     exprEmit = null;
@@ -684,11 +742,16 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         fn = name('on_', 'unsupported');
       }
     }
+    if (readability.sourceMap) {
+      const label=s.variant?s.name:(s.broadcast||s.key||s.backdrop||s.event);
+      lines.push('', '# '+(s.variant?'Procedure: ':'Event: ')+quote(label)+(s.warp?' (warp)':''));
+      metadata.functions.push({name:fn,source:s.id,variant:s.variant,event:s.event,line:lines.length+2,contextFree:free.has(s.variant),parameters:s.args});
+    }
     const argName = symbols();
-    params = s.args.map((a) => argName('arg_', a));
+    params = s.args.map((a,i) => aliases?.procedures.get(s.variant)?.args?.[i] || argName('arg_', a));
     lines.push(
       '',
-      `func ${fn}(${[...(scheduled?['_ctx']:[]),...params.map((p, i) => p + (signatures.get(s.variant)?.[i] ? ': float' : ': Variant'))].join(', ')}) -> ${s.variant ? 'Variant' : 'void'}:`,
+      `func ${fn}(${[...(context(s.variant)?['_ctx']:[]),...params.map((p, i) => p + (numericArg(s.variant,i) ? ': float' : ': Variant'))].join(', ')}) -> ${s.variant && !commands.has(s.variant) ? 'Variant' : 'void'}:`,
     );
     const capture = (kind) =>
       lines.push(
@@ -713,12 +776,14 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         capture('exit');
         lines[lines.length - 1] = '    ' + lines[lines.length - 1];
       }
-      lines.push('        return ""', '    clock.hot_fallbacks += 1');
+      lines.push('        '+finish(), '    clock.hot_fallbacks += 1');
     }
     stack(s.event === 'event_whengreaterthan' && scheduled ? s.body.slice(1) : s.body);
     if (probe) capture(s.variant ? 'exit' : 'done');
-    if (s.variant) lines.push('    return ""');
+    if (s.variant && !commands.has(s.variant)) lines.push('    return ""');
   }
+  if (monitorGlue.length) lines.push('', '# Runtime variable lookup, monitors and snapshots', ...monitorGlue);
+  if (readability.sourceMap) lines.push('', '# Runtime event registration and clone plumbing');
   const callHat = (site,fn,restart) => scheduled ?
     `clock.enqueue(self, ${quote(site)}, Callable(self,${quote(fn)}), ${restart})` : `${fn}()`;
   lines.push('', 'func green_flag() -> void:',
@@ -756,6 +821,19 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     }
     lines.push('');
   }
+  if(readability.wrapExpressions) {
+    const formatted=wrapLines(lines);
+    if(readability.sourceMap)for(const row of [...metadata.functions,...metadata.blocks])row.line=formatted.lineMap[row.line-1]??row.line;
+    return formatted.lines.join('\n');
+  }
   return lines.join('\n');
 }
-module.exports = { actor, bindings, symbols };
+function assetSource(t) {
+  const lines=['extends RefCounted', '', 'const Actor = preload("res://actor.gd")', '', 'static func exact_float(bits: String) -> float:', '    return Actor.exact_float(bits)', '', '# Costume entries: texture, center x/y, bitmap resolution, original name, SVG.','static func costumes() -> Array:', '    return ['];
+  for (const c of t.costumes) lines.push(`        [preload("res://${c.file}"), ${literal(c.rotationCenterX??0)}, ${literal(c.rotationCenterY??0)}, ${literal(c.bitmapResolution||1)}, ${literal(c.name)}, ${c.dataFormat.toLowerCase()==='svg'}],`);
+  lines.push('    ]','','# Original sound name and imported audio stream.','static func sounds() -> Array:', '    return [');
+  for(const sound of t.sounds) lines.push(`        [${literal(sound.name)}, preload("res://${sound.file}")],`);
+  lines.push('    ]','');
+  return lines.join('\n');
+}
+module.exports = { actor, assetSource, bindings, symbols };

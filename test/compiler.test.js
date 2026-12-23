@@ -54,7 +54,7 @@ test('source strings cannot inject GDScript, identifiers stay unique', async () 
     b.init.inputs.VALUE = [1, [10, 'a"\nfunc bad():']];
   });
   const { files } = await compile(buffer);
-  assert.match(files.get('actor_arrow.gd'), /var v_if_2: Variant/);
+  assert.match(files.get('actor_arrow.gd'), /var v_if_2: (Variant|float)/);
   assert.doesNotMatch(files.get('actor_arrow.gd'), /^func bad/m);
 });
 
@@ -109,7 +109,7 @@ test('one string call site keeps the parameter dynamic for the whole variant', a
     b.check.next = 'again';
     b.again = { ...b.call, parent: 'check', inputs: { arg: [1, [10, 'hello']] } };
   });
-  const { files } = await compile(buffer);
+  const { files } = await compile(buffer,{readability:{numericArguments:false}});
   assert.match(files.get('actor_arrow.gd'), /arg_distance: Variant/);
   assert.match(files.get('actor_arrow.gd'), /number\(arg_distance\)/);
 });

@@ -245,17 +245,10 @@ static func touching_object(actor, object: Variant) -> bool:
 static func scene_sample(actor, point: Vector2, candidates: Array) -> Vector4i:
 	var result:=Vector4i(0,0,0,255)
 	var remaining:=1.0
-	var pen=actor.clock.pen
-	var parts: Array=[]
-	var pen_added:=false
+	# Sample front-to-back; an opaque foreground makes the hidden Pen and
+	# backdrop irrelevant. In particular, do not rasterize covered ink.
 	for other in candidates:
-		if not pen_added and other==actor.stage:
-			if pen and pen.has_ink: parts.append(pen.cpu_sample(point))
-			pen_added=true
-		parts.append(sample(other,point))
-	if not pen_added and pen and pen.has_ink:
-		parts.append(pen.cpu_sample(point))
-	for part in parts:
+		var part: Vector4i=actor.clock.pen.cpu_sample(point) if other==null else sample(other,point)
 		result.x=byte(result.x+part.x*remaining)
 		result.y=byte(result.y+part.y*remaining)
 		result.z=byte(result.z+part.z*remaining)
@@ -283,6 +276,9 @@ static func touching_color(actor,target_value: Variant,mask_value: Variant=null)
 		if snapped_bounds(other).intersects(own,true):
 			candidates.append(other)
 	candidates.sort_custom(func(a,b): return a.z_index>b.z_index)
+	if actor.clock.pen and actor.clock.pen.has_ink:
+		var stage_index:=candidates.find(actor.stage)
+		candidates.insert(stage_index if stage_index>=0 else candidates.size(),null)
 
 	for x in range(int(own.position.x),int(own.end.x)+1):
 		for y in range(int(own.position.y),int(own.end.y)+1):

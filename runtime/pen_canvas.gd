@@ -32,7 +32,8 @@ var headless := false
 var has_ink := false
 var cpu_enabled := false
 var cpu_ink: Image
-var cpu_pending: Array = []
+const CPU_TILE := 32
+var cpu_pending: Dictionary = {}
 var stage_width := 480
 var stage_height := 360
 class StampSnapshot extends RefCounted:
@@ -113,7 +114,13 @@ func clear_ink() -> void:
 
 func stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color) -> void:
 	has_ink = true
-	if cpu_ink: cpu_pending.append([start,finish,diameter,ink])
+	if cpu_ink:
+		var offset:=0.5 if diameter==1.0 or diameter==3.0 else 0.0
+		var origin:=Vector2(stage_width/2.0+offset,stage_height/2.0-offset)
+		var radius:=Vector2.ONE*(diameter*0.5+0.5)
+		var low:=(start.min(finish)+origin-radius).floor()
+		var high:=(start.max(finish)+origin+radius).ceil()
+		queue_cpu([start,finish,diameter,ink],Rect2(low,high-low+Vector2.ONE))
 	if trace_enabled:
 		trace_events.append(["stroke", start.x, -start.y, finish.x, -finish.y, diameter, ink.r, ink.g, ink.b, ink.a])
 	if not headless:
@@ -127,7 +134,7 @@ func stamp(actor: Sprite2D) -> void:
 		Collision.prepare_actor(actor)
 		var snapshot:=StampSnapshot.new()
 		snapshot.freeze(actor)
-		cpu_pending.append(snapshot)
+		queue_cpu(snapshot,Collision.query_bounds(snapshot).grow_individual(0,0,1,1))
 	if trace_enabled:
 		trace_events.append(["stamp", actor.name, actor.position.x, actor.position.y])
 	if not headless:
@@ -185,7 +192,16 @@ func cpu_blend(x: int,y: int,src: Vector4i) -> void:
 	var left:=1-src.w/255.0
 	cpu_ink.set_pixel(x,y,Color8(Collision.byte(src.x+dest.r8*left),Collision.byte(src.y+dest.g8*left),Collision.byte(src.z+dest.b8*left),Collision.byte(src.w+dest.a8*left)))
 
-func cpu_stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color) -> void:
+func queue_cpu(command: Variant, area: Rect2) -> void:
+	var clipped:=area.intersection(Rect2(Vector2.ZERO,Vector2(stage_width,stage_height)))
+	if not clipped.has_area(): return
+	for ty in range(floori(clipped.position.y/CPU_TILE),ceili(clipped.end.y/CPU_TILE)):
+		for tx in range(floori(clipped.position.x/CPU_TILE),ceili(clipped.end.x/CPU_TILE)):
+			var key:=Vector2i(tx,ty)
+			if not cpu_pending.has(key): cpu_pending[key]=[]
+			cpu_pending[key].append(command)
+
+func cpu_stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color, tile: Rect2i) -> void:
 	var offset:=0.5 if diameter==1.0 or diameter==3.0 else 0.0
 	var a:=start+Vector2(stage_width/2.0+offset,stage_height/2.0-offset)
 	var b:=finish+Vector2(stage_width/2.0+offset,stage_height/2.0-offset)
@@ -194,8 +210,8 @@ func cpu_stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color) ->
 	var squared:=delta.length_squared()
 	var low:=Vector2(minf(a.x,b.x),minf(a.y,b.y))-Vector2.ONE*radius
 	var high:=Vector2(maxf(a.x,b.x),maxf(a.y,b.y))+Vector2.ONE*radius
-	for y in range(maxi(0,floori(low.y)),mini(stage_height-1,ceili(high.y))+1):
-		for x in range(maxi(0,floori(low.x)),mini(stage_width-1,ceili(high.x))+1):
+	for y in range(maxi(tile.position.y,floori(low.y)),mini(tile.end.y,ceili(high.y)+1)):
+		for x in range(maxi(tile.position.x,floori(low.x)),mini(tile.end.x,ceili(high.x)+1)):
 			var point:=Vector2(x+0.5,y+0.5)
 			var closest:=a+delta*clampf((point-a).dot(delta)/squared,0,1) if squared>0 else a
 			var alpha:=clampf(radius-point.distance_to(closest),0,1)*ink.a
@@ -205,25 +221,28 @@ func cpu_stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color) ->
 				alpha=maxf(0,alpha-0.0000001)
 			cpu_blend(x,y,Vector4i(Collision.byte(ink.r*alpha*255),Collision.byte(ink.g*alpha*255),Collision.byte(ink.b*alpha*255),Collision.byte(alpha*255)))
 
-func cpu_stamp(actor) -> void:
+func cpu_stamp(actor, tile: Rect2i) -> void:
 	var area:=Collision.query_bounds(actor)
-	for y in range(maxi(0,int(area.position.y)),mini(stage_height-1,int(area.end.y))+1):
-		for x in range(maxi(0,int(area.position.x)),mini(stage_width-1,int(area.end.x))+1):
+	for y in range(maxi(tile.position.y,int(area.position.y)),mini(tile.end.y,int(area.end.y)+1)):
+		for x in range(maxi(tile.position.x,int(area.position.x)),mini(tile.end.x,int(area.end.x)+1)):
 			cpu_blend(x,y,Collision.sample(actor,Vector2(x+0.5,y+0.5)))
 
-func flush_cpu_ink() -> void:
-	for command in cpu_pending:
+func flush_cpu_tile(key: Vector2i) -> void:
+	if not cpu_pending.has(key): return
+	var tile:=Rect2i(key*CPU_TILE,Vector2i(CPU_TILE,CPU_TILE)).intersection(Rect2i(0,0,stage_width,stage_height))
+	for command in cpu_pending[key]:
 		if command is Array:
-			cpu_stroke(command[0],command[1],command[2],command[3])
+			cpu_stroke(command[0],command[1],command[2],command[3],tile)
 		else:
-			cpu_stamp(command)
-	cpu_pending.clear()
+			cpu_stamp(command,tile)
+	cpu_pending.erase(key)
 
 func cpu_sample(point: Vector2) -> Vector4i:
 	# Rendering is lazy, but a color query observes every preceding Pen
 	# operation (including the frozen costumes/coordinates of stamps).
-	if not cpu_pending.is_empty(): flush_cpu_ink()
 	if not cpu_ink or point.x<0 or point.x>stage_width or point.y<0 or point.y>stage_height:
 		return Vector4i.ZERO
-	var c:=cpu_ink.get_pixel(clampi(floori(point.x*(stage_width-1)/float(stage_width)),0,stage_width-1),clampi(floori(point.y*(stage_height-1)/float(stage_height)),0,stage_height-1))
+	var pixel:=Vector2i(clampi(floori(point.x*(stage_width-1)/float(stage_width)),0,stage_width-1),clampi(floori(point.y*(stage_height-1)/float(stage_height)),0,stage_height-1))
+	flush_cpu_tile(Vector2i(floori(pixel.x/float(CPU_TILE)),floori(pixel.y/float(CPU_TILE))))
+	var c:=cpu_ink.get_pixelv(pixel)
 	return Vector4i(c.r8,c.g8,c.b8,c.a8)

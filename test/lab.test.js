@@ -11,7 +11,7 @@ test('profiles share TW IR without rewriting it or leaking validation probes', a
   const before = JSON.stringify(source.ir);
   const outputs = new Set();
   for (const { profile } of candidates()) {
-    const project = await emit(source, { profile });
+    const project = await emit(source, { profile,readability:false });
     const text = project.files.get('actor_arrow.gd');
     assert.doesNotMatch(text, /clock.capture/);
     assert.equal(text.includes('arg_distance: float'), profile.numericParameters);
