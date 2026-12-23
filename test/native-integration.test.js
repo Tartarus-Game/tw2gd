@@ -44,7 +44,7 @@ func _initialize():
  godot(dir+'/modern','--script','res://test_input_map.gd');
 });
 test('editor asset resource keeps double precision center and texture metadata',async t=>{
- const x=4.52499499999999,y=5.571425000000005;
+ const x=1988.5195195195201,y=2047.4054054054054;
  const source=await prepare(await edit((b,p)=>{const c=p.targets[1].costumes[0];c.rotationCenterX=x;c.rotationCenterY=y;c.bitmapResolution=2;}));
  const project=await emit(source);
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tw2gd-resource-precision-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
@@ -59,6 +59,8 @@ func _initialize():
     assert(is_same(costume[1],sMath.exact_float("${bits(x)}")))
     assert(is_same(costume[2],sMath.exact_float("${bits(y)}")))
     assert(costume[3]==2.0 and costume[4]=="default" and costume[5])
+    resource.center_x[0]=123.25
+    assert(resource.costumes()[0][1]==123.25)
     quit()
 `);
  godot(dir+'/p','--script','res://test_resource.gd');

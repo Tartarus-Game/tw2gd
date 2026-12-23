@@ -100,3 +100,25 @@ aligned arrays of the metadata fields; when adding or removing costumes,
 keep their names, textures, centers, resolutions and format flags aligned.
 
 No full-game or hardware-GPU claim follows from those traces.
+
+### Exact resource metadata audit
+
+The first real resource audit read all 14 generated asset resources back
+through Godot. It identified only three costume entries, four scalar centers,
+where Godot's text resource parser lost one ULP. For example, the
+original center `1988.5195195195201` was read as `1988.51951951952`.
+
+The resource now stores hidden original Float64 bytes alongside a mirror
+of the editable numeric property. If the Inspector field still equals its
+parsed mirror, the runtime decodes the original exact double; an actual
+Inspector edit takes precedence. This keeps the editor-native resource
+and corrects the precision at its semantic boundary. The final full audit
+of 3,261 costume references plus 65 audio references (3,326 entries across
+14 resources) returned zero mismatches. A regression verifies the actual
+counterexample and an Inspector numeric edit.
+
+The upstream fixture audit before this metadata-only correction matched
+111/111 native executable assertion streams, 428 assertions. See
+`native-integration-regression-20261223.json`. The precision-specific
+unit regression and full real-project asset readback ran after the
+correction.

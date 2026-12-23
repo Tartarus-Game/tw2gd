@@ -12,12 +12,23 @@ function assetResource(target) {
   const id='audio_'+i;lines.push(`[ext_resource type="AudioStream" path="res://${s.file}" id="${id}"]`);sounds.push(`ExtResource("${id}")`);
  }
  function packed(type,values){return type+'('+values.join(', ')+')';}
+ const xs=target.costumes.map(c=>c.rotationCenterX??0),ys=target.costumes.map(c=>c.rotationCenterY??0),resolutions=target.costumes.map(c=>c.bitmapResolution||1);
+ const decimal=n=>Object.is(n,-0)?'-0.0':String(n);
+ const bits=values=>{const b=Buffer.alloc(values.length*8);values.forEach((n,i)=>b.writeDoubleLE(n,i*8));return packed('PackedByteArray',[...b]);};
+ const xText=packed('PackedFloat64Array',xs.map(decimal)),yText=packed('PackedFloat64Array',ys.map(decimal)),resolutionText=packed('PackedFloat64Array',resolutions.map(decimal));
+
  lines.push('','[resource]','script = ExtResource("script")',
    'costume_names = '+packed('PackedStringArray',target.costumes.map(c=>quote(c.name))),
    'textures = Array[Texture2D](['+textures.join(', ')+'])',
-   'center_x = '+packed('PackedFloat64Array',target.costumes.map(c=>String(c.rotationCenterX??0))),
-   'center_y = '+packed('PackedFloat64Array',target.costumes.map(c=>String(c.rotationCenterY??0))),
-   'bitmap_resolution = '+packed('PackedFloat64Array',target.costumes.map(c=>String(c.bitmapResolution||1))),
+   'center_x = '+xText,
+   'center_y = '+yText,
+   'bitmap_resolution = '+resolutionText,
+   'original_x_display = '+xText,
+   'original_y_display = '+yText,
+   'original_resolution_display = '+resolutionText,
+   'original_x_bits = '+bits(xs),
+   'original_y_bits = '+bits(ys),
+   'original_resolution_bits = '+bits(resolutions),
    'vector_format = '+packed('PackedByteArray',target.costumes.map(c=>c.dataFormat.toLowerCase()==='svg'?1:0)),
    'sound_names = '+packed('PackedStringArray',target.sounds.map(s=>quote(s.name))),
    'streams = Array[AudioStream](['+sounds.join(', ')+'])','');
