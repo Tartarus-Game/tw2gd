@@ -5,7 +5,8 @@ const { prepare, emit, writeProject } = require('../compiler');
 const { candidates } = require('../profiles');
 const { contract, difference, validate } = require('./contract');
 const { record } = require('./record');
-const { replay } = require('./godot');
+const { replay, replayClosures } = require('./godot');
+const { effects, extractCases, replayInputs, expectedCases } = require('./closures');
 
 // Compare only candidates that match ALL observations. Break ties by enumeration
 // order, so a no-op optimization never beats the baseline.
@@ -19,14 +20,19 @@ async function run(buffer, out, saved) {
   const source = await prepare(buffer);
   const baseline = await emit(source, { simplify: false });
   const meta = contract(baseline.ir, buffer);
+  const summaries = effects(baseline.ir);
   const recording = saved ?? { meta, events: record(buffer, meta.entry) };
   const steps = validate(recording, meta);
+  const closures = extractCases(baseline.ir, recording, summaries);
+  const inputs = replayInputs(closures, recording);
+  const expected = expectedCases(closures, recording);
   const results = [];
   await fs.mkdir(path.dirname(out), { recursive: true });
   await fs.mkdir(out);
   const save = (file, data) =>
     fs.writeFile(path.join(out, file), JSON.stringify(data, null, 2) + '\n', { flag: 'wx' });
   await save('trace.json', recording);
+  await save('closures.json', closures);
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'tw2gd-lab-'));
   try {
     for (const { name, profile } of candidates()) {
@@ -38,11 +44,21 @@ async function run(buffer, out, saved) {
         const dir = path.join(temp, name);
         await writeProject(dir, project);
         const diff = difference(recording.events, replay(dir, steps));
+        let closureDiff = null;
+        if (!diff && inputs.length) {
+          await fs.writeFile(path.join(dir, 'closure-input.json'), JSON.stringify(inputs));
+          closureDiff = difference(expected, replayClosures(dir));
+          if (closureDiff) await save('closure-counterexample-' + name + '.json', closureDiff);
+        }
         if (diff) {
           row.status = 'mismatch';
           row.firstDifference = diff.index;
           await save('counterexample-' + name + '.json', diff);
+        } else if (closureDiff) {
+          row.status = 'mismatch';
+          row.firstClosureDifference = closureDiff.index;
         } else {
+          row.closuresMatched = inputs.length;
           const clean = await emit(source, { profile });
           if (clean.ir.errors.length) throw Error(JSON.stringify(clean.ir.errors));
           row.status = 'match';
@@ -65,6 +81,7 @@ async function run(buffer, out, saved) {
     source: meta.source,
     steps,
     observations: recording.events.length,
+    closureCases: inputs.length,
     objective: 'minimize actor script bytes among matches',
     results,
     selected: winner?.name ?? null,

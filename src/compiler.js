@@ -76,7 +76,14 @@ async function emit(source, options = {}) {
     files.set(file, await fs.readFile(path.join(__dirname, '../runtime', file)));
   if (options.probe) {
     const observer = await fs.readFile(path.join(__dirname, 'lab/observer.gd'), 'utf8');
-    files.set('main.gd', files.get('main.gd').toString() + '\n' + observer);
+    const main = files
+      .get('main.gd')
+      .toString()
+      .replace(
+        '\tfor actor in get_children():\n\t\tactor.green_flag()',
+        '\tif "--closure-replay" in OS.get_cmdline_user_args():\n\t\treplay_closures()\n\t\treturn\n\tfor actor in get_children():\n\t\tactor.green_flag()',
+      );
+    files.set('main.gd', main + '\n' + observer);
   }
   return { ir, files };
 }

@@ -33,4 +33,25 @@ function replay(out, count) {
   }
   return events;
 }
-module.exports = { replay };
+function replayClosures(out) {
+  const log = godot(out, '--', '--closure-replay');
+  const result = [];
+  let active = null;
+  for (const line of log.split('\n')) {
+    if (line.startsWith('TW2GD_CASE ')) {
+      if (active) throw Error('Missing closure completion');
+      active = { id: Number(line.slice(11)), events: [] };
+    } else if (line.startsWith('TW2GD_EVENT ')) {
+      if (!active) throw Error('Unexpected closure event');
+      active.events.push(JSON.parse(line.slice(12)));
+    } else if (line.startsWith('TW2GD_CASE_END ')) {
+      if (!active || active.id !== Number(line.slice(15)))
+        throw Error('Invalid closure completion');
+      result.push(active);
+      active = null;
+    }
+  }
+  if (active) throw Error('Incomplete closure execution');
+  return result;
+}
+module.exports = { replay, replayClosures };

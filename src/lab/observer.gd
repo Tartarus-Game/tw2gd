@@ -4,3 +4,20 @@ func capture(kind: String, site: String, arguments: Array) -> void:
 	for actor in get_children():
 		states.append(actor.snapshot())
 	print("TW2GD_EVENT ", JSON.stringify([frame, kind, site, arguments, states], "", true, true))
+
+# Only available in a probed temporary project. No green flag, no scheduler.
+func replay_closures() -> void:
+	set_physics_process(false)
+	var cases = JSON.parse_string(FileAccess.get_file_as_string("res://closure-input.json"))
+	if not cases is Array:
+		push_error("Invalid closure input")
+		get_tree().quit(1)
+		return
+	for row in cases:
+		frame = int(row["frame"])
+		for i in get_child_count():
+			get_child(i).restore_snapshot(row["before"][i])
+		print("TW2GD_CASE ", int(row["id"]))
+		get_child(int(row["target"])).invoke_procedure(row["variant"], row["args"])
+		print("TW2GD_CASE_END ", int(row["id"]))
+	get_tree().quit()

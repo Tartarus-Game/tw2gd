@@ -1,5 +1,6 @@
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
+const { InputType } = require('scratch-vm/src/compiler/enums');
 const tw = require('../../package.json').dependencies['scratch-vm'];
 
 // The first contract only observes coordinates, scalars, lists and procedure calls.
@@ -53,8 +54,19 @@ const supported = new Set([
   'op.contains',
   'op.length',
 ]);
+// The list index sentinel "random"/"any" is also an RNG query, even
+// though the node is a list operation and not op.random.
+function deterministicIndex(index) {
+  if (!index) return true;
+  if (index.opcode === 'constant') return !['random', 'any'].includes(index.inputs.value);
+  const safe =
+    InputType.NUMBER_OR_NAN | InputType.STRING_NUM | InputType.STRING_BOOLEAN | InputType.BOOLEAN;
+  return Boolean(index.type && !(index.type & ~safe));
+}
 function check(node) {
   if (!supported.has(node.opcode)) throw Error('Outside trace contract: ' + node.opcode);
+  if (node.opcode.startsWith('list.') && !deterministicIndex(node.inputs.index))
+    throw Error('Potential random list index outside trace contract');
   for (const input of Object.values(node.inputs)) {
     if (input?.opcode) check(input);
     if (Array.isArray(input?.blocks)) input.blocks.forEach(check);
@@ -124,4 +136,4 @@ function validate(recording, meta) {
     throw Error('Incomplete trace');
   return step;
 }
-module.exports = { contract, difference, validate };
+module.exports = { contract, difference, validate, deterministicIndex };

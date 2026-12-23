@@ -278,6 +278,33 @@ function actor(t, locals, globals, errors, profile, probe = false) {
     'func snapshot() -> Dictionary:',
     `    return {"x": scratch_x, "y": scratch_y, "variables": {${vars.join(', ')}}}`,
   );
+  if (probe) {
+    lines.push(
+      '',
+      'func restore_snapshot(state: Dictionary) -> void:',
+      '    scratch_x = state["x"]',
+      '    scratch_y = state["y"]',
+    );
+    for (const v of t.vars) {
+      const value = 'state["variables"][' + quote(v.id) + ']';
+      lines.push(
+        '    ' +
+          locals.get(v.id) +
+          ' = ' +
+          (v.type === 'list' ? value + '.duplicate(true)' : value),
+      );
+    }
+    lines.push('', 'func invoke_procedure(variant: String, args: Array) -> void:');
+    for (const p of procs.values()) {
+      if (p.yields) continue;
+      lines.push(
+        '    if variant == ' + quote(p.variant) + ':',
+        '        ' + p.fn + '(' + p.args.map((_, i) => 'args[' + i + ']').join(', ') + ')',
+        '        return',
+      );
+    }
+    lines.push('    push_error("Unknown synchronous procedure: " + variant)');
+  }
   for (const s of [...t.scripts, ...procs.values()]) {
     owner = s;
     current = s.id;
