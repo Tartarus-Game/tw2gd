@@ -112,7 +112,7 @@ function lower({ vm, data }) {
       rotationStyle,
     };
   });
-  return { format: 'tw2gd/1', targets, errors };
+  return { format: 'tw2gd/1', targets, errors, monitors: data.monitors || [] };
 }
 
 function script(s) {

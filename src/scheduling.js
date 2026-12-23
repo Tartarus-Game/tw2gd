@@ -14,7 +14,7 @@ function needsScheduler(ir){
     if(!node?.opcode||!node.inputs)return;
     if(threadOpcodes.has(node.opcode)||(proc&&node.opcode==='control.stopScript')||
       (node.opcode==='control.while'&&!node.yields)||
-      (node.opcode==='compat'&&node.inputs.opcode==='looks_switchbackdroptoandwait'))result=true;
+      (node.opcode==='compat'&&['looks_switchbackdroptoandwait','sensing_askandwait','motion_glidesecstoxy','motion_glideto','looks_sayforsecs','looks_thinkforsecs','sound_setvolumeto','sound_changevolumeby'].includes(node.inputs.opcode)))result=true;
     for(const input of Object.values(node.inputs)){
       if(input?.opcode&&input.inputs)visit(input,proc);
       if(Array.isArray(input?.blocks))input.blocks.forEach(b=>visit(b,proc));

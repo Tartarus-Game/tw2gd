@@ -2,6 +2,8 @@ extends Node
 
 signal tick
 var frame := 0
+var counter := 0
+var answer := ""
 var actors: Array = []
 var pen
 
@@ -9,6 +11,7 @@ func _ready() -> void:
 	actors = get_children()
 	for actor in actors:
 		actor.initialize()
+	initialize_monitors()
 	for actor in actors:
 		actor.green_flag()
 	_observe()
@@ -19,6 +22,7 @@ func _physics_process(_delta: float) -> void:
 	_observe()
 
 func _observe() -> void:
+	refresh_monitors()
 	for actor in actors:
 		actor.refresh()
 	if "--trace" in OS.get_cmdline_user_args():
@@ -110,3 +114,69 @@ func move_layers(actor, count: float) -> void:
 	sprites.insert(clampi(previous+int(count),0,sprites.size()),actor)
 	for i in sprites.size():
 		sprites[i].z_index = i
+
+
+const MONITOR_DEFS := "[]"
+var monitors := {}
+var monitor_overlay: CanvasLayer
+
+func initialize_monitors() -> void:
+	monitor_overlay = CanvasLayer.new()
+	monitor_overlay.layer = 10
+	add_child(monitor_overlay)
+	var definitions = JSON.parse_string(MONITOR_DEFS)
+	if not definitions is Array:
+		return
+	for definition in definitions:
+		if definition.opcode in ["data_variable", "data_listcontents"]:
+			ensure_monitor(definition.id, definition)
+			set_monitor_visibility(definition.id, definition.get("visible",false))
+
+func ensure_monitor(id: String, definition := {}) -> void:
+	if monitors.has(id):
+		return
+	for actor in actors:
+		if actor.is_clone or is_same(actor.monitor_value(id), null):
+			continue
+		var panel := PanelContainer.new()
+		panel.position = Vector2(definition.get("x",5), definition.get("y",5+monitors.size()*28))
+		panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var label := Label.new()
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		panel.add_child(label)
+		monitor_overlay.add_child(panel)
+		panel.hide()
+		monitors[id] = {"actor":actor,"panel":panel,"label":label,"shown":false,"value":null}
+		return
+
+func set_monitor_visibility(id: String, shown: bool) -> void:
+	ensure_monitor(id)
+	if monitors.has(id):
+		monitors[id].shown = shown
+		monitors[id].panel.visible = shown
+
+func refresh_monitors() -> void:
+	for id in monitors:
+		var m = monitors[id]
+		if not m.shown:
+			continue
+		var val = m.actor.monitor_value(id)
+		if typeof(val) == typeof(m.value) and val == m.value:
+			continue
+		m.value = val.duplicate(true) if val is Array else val
+		if DisplayServer.get_name() != "headless":
+			var caption: String = m.actor.monitor_name(id)
+			if m.actor != actors[0]:
+				caption = m.actor.scratch_name + ": " + caption
+			if val is Array:
+				var rows := PackedStringArray()
+				for index in val.size():
+					rows.append(str(index + 1) + "  " + m.actor.text_of(val[index]))
+				m.label.text = caption + "\n" + "\n".join(rows)
+			else:
+				m.label.text = caption + "  " + m.actor.text_of(val)
+	if "--trace-monitors" in OS.get_cmdline_user_args():
+		var state := {}
+		for id in monitors:
+			state[id] = [monitors[id].shown, monitors[id].actor.monitor_value(id)]
+		print("TW2GD_MONITORS ",JSON.stringify([frame,state]))

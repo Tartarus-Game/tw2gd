@@ -29,3 +29,5 @@ node scripts/community-case.js build/community-input build/community-scheduler
 社区用例：既有 3 个 Fibonacci 工程的 41、41、4 帧前缀仍吻合，Pen 命令 0、13、6 项一致；Epic Pen Art (Rainbow Mandelbrot Set) 由不支持变为实际 Godot 导入、运行成功（尚无原版前缀对照）。另外三个案例仍缺监视器、32 位索引转换、询问与回答、颜色碰撞等；另一个源文件有悬空 block。
 
 下一阶段：监视器、询问/回答、滑行、声音、碰撞与像素，补齐不在当前 fixture 中的标准积木；建立以输入/状态/副作用为单位的并发全轨迹对照，以及虚拟随机数和输入事件。不能将 74.56% 生成率或 26 个断言流解释为 99% 行为覆盖。
+
+原生监视器、询问/回答、滑行与索引转换的后续审计见 [原生交互覆盖](native-interaction.md)。

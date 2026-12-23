@@ -214,7 +214,12 @@ func key_pressed(key: Variant) -> bool:
 		return Input.is_key_pressed(special[key_name])
 	return key_name.length() == 1 and Input.is_key_pressed(key_name.to_upper().unicode_at(0))
 
-func say_message(message: Variant) -> void:
+var speech_usage := 0
+var speech_kind := "say"
+
+func say_message(message: Variant, kind := "say") -> int:
+	speech_usage += 1
+	speech_kind = kind
 	var label := get_node_or_null("Speech") as Label
 	if not label:
 		label = Label.new()
@@ -227,6 +232,13 @@ func say_message(message: Variant) -> void:
 	label.text = text_of(message)
 	if "--trace-say" in OS.get_cmdline_user_args():
 		print("TW2GD_SAY ", JSON.stringify(label.text))
+	if "--trace-speech" in OS.get_cmdline_user_args():
+		print("TW2GD_SPEECH ",JSON.stringify([kind,label.text]))
+	return speech_usage
+
+func clear_speech(usage: int) -> void:
+	if usage == speech_usage:
+		say_message("",speech_kind)
 
 # Visual state is per actor, while the pen surface is shared by the whole stage.
 var effects := {"color": 0.0, "fisheye": 0.0, "whirl": 0.0, "pixelate": 0.0, "mosaic": 0.0, "brightness": 0.0, "ghost": 0.0}
@@ -596,3 +608,27 @@ func distance_to_target(target_name: String) -> float:
 	if destination is Vector2:
 		return Vector2(scratch_x,scratch_y).distance_to(destination)
 	return 10000.0
+
+
+# JS ToInt32: truncate toward zero, then wrap modulo 2^32 and sign extend.
+static func scratch_int32(value: Variant) -> float:
+	var n := raw_number(value)
+	if not is_finite(n) or n == 0.0:
+		return 0.0
+	var integral := floorf(n) if n > 0.0 else ceilf(n)
+	var wrapped := fposmod(integral,4294967296.0)
+	return wrapped - 4294967296.0 if wrapped >= 2147483648.0 else wrapped
+
+func set_sound_volume(value: float, relative: bool) -> void:
+	sound_volume = clampf(value + (sound_volume if relative else 0.0),0.0,100.0)
+	for child in get_children():
+		if child is AudioStreamPlayer:
+			child.volume_db = linear_to_db(maxf(sound_volume / 100.0,0.00001))
+
+static func calendar_value(field: String) -> float:
+	var now := Time.get_datetime_dict_from_system()
+	if field == "dayofweek":
+		return float(now.weekday + 1)
+	if field == "date":
+		return float(now.day)
+	return float(now.get(field,0))

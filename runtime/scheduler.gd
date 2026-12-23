@@ -7,7 +7,7 @@ class ScriptThread extends RefCounted:
 	var actor: Node
 	var site: String
 	var callback: Callable
-	var state := 0 # NEW 0, RUNNING 1, READY 2, TIME 3, JOIN 4, DONE 5
+	var state := 0 # NEW 0, RUNNING 1, READY 2, TIME 3, JOIN 4, DONE 5, ASK 6
 	var stopped := false
 	var restarted := false
 	var deadline := 0
@@ -26,6 +26,7 @@ func _ready() -> void:
 	executable_actors = actors.duplicate()
 	for actor in actors:
 		actor.initialize()
+	initialize_monitors()
 	for actor in _reverse_actors():
 		actor.green_flag()
 	run_frame()
@@ -89,7 +90,7 @@ func _step(job: ScriptThread) -> bool:
 		return false
 	if old_state == 4 and not _joined(job):
 		return false
-	if old_state == 1:
+	if old_state == 1 or old_state == 6:
 		return false
 	current_thread = job
 	job.state = 1
@@ -102,6 +103,7 @@ func _step(job: ScriptThread) -> bool:
 	return true
 
 func run_frame() -> void:
+	process_test_answers()
 	redraw_requested = false
 	for actor in _reverse_actors():
 		actor.poll_hats()
@@ -179,7 +181,9 @@ func cancel_thread(job: ScriptThread) -> void:
 	job.state = 5
 	# Unwind suspended GDScript continuations; generated code checks the
 	# cancellation immediately after every scheduler await.
-	if previous in [2,3,4] and job != current_thread:
+	if previous == 6:
+		drop_question(job)
+	if previous in [2,3,4,6] and job != current_thread:
 		job.wake.emit()
 	job.waiting.clear()
 
@@ -189,6 +193,7 @@ func stop_others(actor: Node, except: ScriptThread = null) -> void:
 			cancel_thread(job)
 
 func stop_all(job: ScriptThread) -> void:
+	clear_questions()
 	job.stopped = true
 	cancel_thread(job)
 	threads = []
@@ -314,3 +319,120 @@ func is_site_active(actor: Node, site: String) -> bool:
 		if job.actor == actor and job.site == site and active(job):
 			return true
 	return false
+
+# Shared Scratch answer reporter and ordered ASK queue; UI and deterministic
+# test answers enter through the same submit function.
+var questions: Array = []
+var question_panel: PanelContainer
+var question_label: Label
+var question_input: LineEdit
+var test_answers: Array = []
+var ask_started := 0
+
+func init_question_ui() -> void:
+	if question_panel:
+		return
+	question_panel = PanelContainer.new()
+	question_panel.position = Vector2(12,290)
+	question_panel.size = Vector2(456,58)
+	var column := VBoxContainer.new()
+	question_label = Label.new()
+	question_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	question_input = LineEdit.new()
+	question_input.custom_minimum_size = Vector2(430,28)
+	question_input.text_submitted.connect(submit_answer)
+	column.add_child(question_label)
+	column.add_child(question_input)
+	question_panel.add_child(column)
+	monitor_overlay.add_child(question_panel)
+	question_panel.hide()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--answer="):
+			test_answers.append(arg.substr(9))
+
+func ask_thread(job: ScriptThread, question: String) -> void:
+	if not active(job):
+		job.stopped = true
+		return
+	init_question_ui()
+	var bubble: bool = job.actor != actors[0] and job.actor.visible
+	questions.append({"job":job,"question":question,"bubble":bubble})
+	job.state = 6
+	if questions.size() == 1:
+		display_question()
+	await job.wake
+
+func display_question() -> void:
+	if questions.is_empty():
+		if question_panel:
+			question_panel.hide()
+		return
+	var item: Dictionary = questions[0]
+	ask_started = frame
+	if item.bubble:
+		item.job.actor.say_message(item.question)
+	question_label.text = "" if item.bubble else item.question
+	question_input.clear()
+	question_panel.show()
+	if DisplayServer.get_name() != "headless":
+		question_input.grab_focus()
+	if "--trace-questions" in OS.get_cmdline_user_args():
+		print("TW2GD_QUESTION ", JSON.stringify(item.question))
+
+func submit_answer(value: String) -> void:
+	if questions.is_empty():
+		return
+	answer = value
+	var item: Dictionary = questions.pop_front()
+	if item.bubble:
+		item.job.actor.say_message("")
+	if active(item.job):
+		item.job.state = 2
+	display_question()
+
+func drop_question(job: ScriptThread) -> void:
+	if questions.is_empty():
+		return
+	var current: bool = questions[0].job == job
+	if current and questions[0].bubble:
+		job.actor.say_message("")
+	questions = questions.filter(func(q): return q.job != job)
+	if current:
+		display_question()
+
+func clear_questions() -> void:
+	if not questions.is_empty() and questions[0].bubble:
+		questions[0].job.actor.say_message("")
+	for item in questions:
+		item.job.stopped = true
+		item.job.state = 5
+		item.job.wake.emit()
+	questions.clear()
+	if question_panel:
+		question_panel.hide()
+
+func process_test_answers() -> void:
+	if not questions.is_empty() and not test_answers.is_empty() and frame > ask_started:
+		submit_answer(test_answers.pop_front())
+
+func glide_thread(job: ScriptThread, seconds: float, destination: Variant) -> void:
+	if not destination is Vector2 or not active(job):
+		return
+	var actor = job.actor
+	if actor == actors[0]:
+		return
+	if seconds <= 0.0:
+		actor.set_xy(destination.x,destination.y)
+		return
+	var start := Vector2(actor.scratch_x, actor.scratch_y)
+	var start_ms := roundf(frame * 1000.0 / Engine.physics_ticks_per_second)
+	while active(job):
+		await wait_thread_seconds(job,1.0 / Engine.physics_ticks_per_second,false)
+		if not active(job):
+			return
+		var elapsed := roundf(frame * 1000.0 / Engine.physics_ticks_per_second) - start_ms
+		var factor := clampf(elapsed / (seconds * 1000.0),0,1)
+		var pos: Vector2 = start.lerp(destination,factor)
+		actor.set_xy(pos.x,pos.y)
+		if factor >= 1.0:
+			return

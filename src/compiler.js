@@ -108,6 +108,7 @@ async function emit(source, options = {}) {
   for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd'])
     files.set(file, await fs.readFile(path.join(__dirname, '../runtime', file)));
   if (scheduled) files.set('scheduler.gd',await fs.readFile(path.join(__dirname,'../runtime/scheduler.gd')));
+  files.set('main.gd', files.get('main.gd').toString().replace('const MONITOR_DEFS := "[]"', 'const MONITOR_DEFS := ' + JSON.stringify(JSON.stringify(ir.monitors || []))));
   if (options.probe) {
     const observer = await fs.readFile(path.join(__dirname, 'lab/observer.gd'), 'utf8');
     const main = files

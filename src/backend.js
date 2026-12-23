@@ -90,6 +90,10 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         return ref(a.variable);
       case 'procedures.argument':
         return params[a.index] ?? error(op, 'Missing argument');
+      case 'cast.toInteger':
+        return `scratch_int32(${expr(a.target)})`;
+      case 'control.counter': return 'float(clock.counter)';
+      case 'sensing.answer': return 'clock.answer';
       case 'cast.toNumber':
         if (
           a.target.opcode === 'procedures.argument' &&
@@ -121,7 +125,13 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         return `letter_of(${expr(a.letter)}, ${expr(a.string)})`;
       case 'list.contents':
         return `list_contents(${ref(a.list)})`;
+      case 'sensing.year': case 'sensing.month': case 'sensing.date':
+      case 'sensing.dayofweek': case 'sensing.hour': case 'sensing.minute': case 'sensing.second':
+        return `calendar_value(${literal(op.slice(8))})`;
+      case 'sensing.daysSince2000':
+        return '(Time.get_unix_time_from_system() - 946684800.0) / 86400.0';
       case 'compat':
+        if (a.opcode === 'sound_volume') return 'sound_volume';
         if (a.opcode === 'event_whengreaterthan') {
           const menu = a.fields.WHENGREATERTHANMENU;
           const threshold = expr(a.inputs.VALUE);
@@ -293,6 +303,16 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           if (scheduled) emit('if _ctx.stopped: return');
           break;
         }
+        case 'var.show': case 'var.hide':
+        case 'list.show': case 'list.hide':
+          emit(`clock.set_monitor_visibility(${literal((a.variable || a.list).id)}, ${b.opcode.endsWith('.show')})`);
+          break;
+        case 'control.counterClear':
+          emit('clock.counter = 0');
+          break;
+        case 'control.counterIncr':
+          emit('clock.counter += 1');
+          break;
         case 'var.set':
           emit(`${ref(a.variable)} = ${expr(a.value)}`);
           break;
@@ -353,6 +373,28 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           if (a.opcode === 'motion_goto') emit(`go_to_target(${expr(inputs.TO)})`);
           else if (a.opcode === 'motion_pointtowards')
             emit(`point_towards(${expr(inputs.TOWARDS)})`);
+          else if (a.opcode === 'motion_glidesecstoxy' || a.opcode === 'motion_glideto') {
+            const destination = a.opcode === 'motion_glideto' ? `target_position(${expr(inputs.TO)})` : `Vector2(number(${expr(inputs.X)}), number(${expr(inputs.Y)}))`;
+            emit(`await clock.glide_thread(_ctx, number(${expr(inputs.SECS)}), ${destination})`);
+            emit('if _ctx.stopped: return');
+          }
+          else if (a.opcode === 'sound_setvolumeto' || a.opcode === 'sound_changevolumeby') {
+            emit(`set_sound_volume(number(${expr(inputs.VOLUME)}), ${a.opcode === 'sound_changevolumeby'})`);
+            emit('await clock.wait_thread_seconds(_ctx, 0.0, false)');
+            emit('if _ctx.stopped: return');
+          }
+          else if (a.opcode === 'looks_sayforsecs' || a.opcode === 'looks_thinkforsecs') {
+            const token = name('bubble_', 'usage');
+            const kind = a.opcode === 'looks_thinkforsecs' ? 'think' : 'say';
+            emit(`var ${token} := say_message(${expr(inputs.MESSAGE)}, ${literal(kind)})`);
+            emit(`await clock.wait_thread_seconds(_ctx, number(${expr(inputs.SECS)}), false)`);
+            emit('if _ctx.stopped: return');
+            emit(`clear_speech(${token})`);
+          }
+          else if (a.opcode === 'sensing_askandwait') {
+            emit(`await clock.ask_thread(_ctx, text_of(${expr(inputs.QUESTION)}))`);
+            emit('if _ctx.stopped: return');
+          }
           else if (a.opcode === 'looks_switchbackdroptoandwait') {
             if (scheduled) {
               emit(`await clock.wait_threads(_ctx, clock.switch_backdrop(${expr(inputs.BACKDROP)}))`);
@@ -412,8 +454,8 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         case 'pen.stamp':
           emit('pen_stamp()');
           break;
-        case 'looks.say':
-          emit('say_message(' + expr(a.message) + ')');
+        case 'looks.say': case 'looks.think':
+          emit('say_message(' + expr(a.message) + ', ' + literal(b.opcode.slice(6)) + ')');
           break;
         case 'looks.show':
           emit('show()');
@@ -457,12 +499,20 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     lines.push(
       `    audio_library = [${t.sounds.map((s) => `[${literal(s.name)}, preload("res://${s.file}")]`).join(', ')}]`,
     );
-    lines.push(`    sound_volume = ${literal(t.volume ?? 100)}`);
   }
+  lines.push(`    sound_volume = ${literal(t.volume ?? 100)}`);
   lines.push('', 'func scalar_by_name(label: String) -> Variant:');
   for (const v of t.vars.filter(v=>v.type===''))
     lines.push(`    if label == ${literal(v.name)}: return ${locals.get(v.id)}`);
   lines.push('    return stage.scalar_by_name(label)' .replace('stage.scalar_by_name(label)',t.stage?'0.0':'stage.scalar_by_name(label)'),'');
+  lines.push('', 'func monitor_value(id: String) -> Variant:');
+  for (const v of t.vars)
+    lines.push(`    if id == ${literal(v.id)}: return ${locals.get(v.id)}`);
+  lines.push('    return null', '');
+  lines.push('func monitor_name(id: String) -> String:');
+  for (const v of t.vars)
+    lines.push(`    if id == ${literal(v.id)}: return ${literal(v.name)}`);
+  lines.push('    return ""', '');
   const vars = t.vars.map((v) => quote(v.id) + ': ' + locals.get(v.id));
   lines.push(
     '',

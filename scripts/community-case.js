@@ -181,8 +181,7 @@ async function run(input, out) {
         '--quit-after',
         String((info.frames || frames) - 1),
         '--',
-        '--trace-behavior',
-        '--trace-visual',
+        ...(info.sha ? ['--trace-behavior','--trace-visual'] : []),
       );
       row.status = 'booted';
       if (info.sha) {
