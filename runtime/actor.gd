@@ -825,3 +825,65 @@ static func scratch_less(a: Variant, b: Variant) -> bool:
 
 static func scratch_greater(a: Variant, b: Variant) -> bool:
 	return compare(a, b) > 0
+
+# Counterexample-driven operator specialization. Probe returns the compatible
+# value and only observes the native candidate, so it does not change the
+# program under observation. Guarded emission can skip compatibility work
+# when the raw float operands satisfy Scratch's non-NaN numeric domain.
+static func compatible_operator(op: String, a: Variant, b: Variant) -> Variant:
+	match op:
+		"add": return scratch_add(a,b)
+		"subtract": return scratch_subtract(a,b)
+		"multiply": return scratch_multiply(a,b)
+		"divide": return scratch_divide(a,b)
+		"equal": return scratch_equal(a,b)
+		"less": return scratch_less(a,b)
+		"greater": return scratch_greater(a,b)
+	return null
+
+static func native_candidate(op: String,a: Variant,b: Variant) -> Array:
+	# Avoid attempting invalid operand combinations or integer zero division
+	# in GDScript. These are rejected candidates, not exceptions in the game.
+	var arithmetic:=op in ["add","subtract","multiply","divide"]
+	var numeric: bool=(a is float or a is int) and (b is float or b is int)
+	var strings: bool=a is String and b is String
+	var booleans: bool=a is bool and b is bool and op=="equal"
+	if not numeric and not (strings and (not arithmetic or op=="add")) and not booleans:
+		return [false,null]
+	if op=="divide" and a is int and b is int and b==0:
+		return [false,null]
+	match op:
+		"add": return [true,a+b]
+		"subtract": return [true,a-b]
+		"multiply": return [true,a*b]
+		"divide": return [true,a/b]
+		"equal": return [true,a==b]
+		"less": return [true,a<b]
+		"greater": return [true,a>b]
+	return [false,null]
+
+static func equivalent_operator_result(expected: Variant, candidate: Variant) -> bool:
+	if typeof(expected)!=typeof(candidate):return false
+	if expected is float:
+		if is_nan(expected):return is_nan(candidate)
+		if expected==0.0 and candidate==0.0:return is_same(1.0/expected,1.0/candidate)
+	return is_same(expected,candidate)
+
+func probe_operator(site: String,op: String,a: Variant,b: Variant) -> Variant:
+	var expected=compatible_operator(op,a,b)
+	var trial:=native_candidate(op,a,b)
+	var result: String="invalid" if not trial[0] else ("match" if equivalent_operator_result(expected,trial[1]) else "diff")
+	clock.record_operator(site,result)
+	return expected
+
+static func native_operator(op: String,a: Variant,b: Variant) -> Variant:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		match op:
+			"add": return a+b
+			"subtract": return a-b
+			"multiply": return a*b
+			"divide": return a/b
+			"equal": return a==b
+			"less": return a<b
+			"greater": return a>b
+	return compatible_operator(op,a,b)

@@ -1,5 +1,6 @@
 const { InputType } = require('scratch-vm/src/compiler/enums');
 const { numericParameters, contextFreeProcedures, commandProcedures, numericArgumentUse } = require('./analysis');
+const {ops:operatorSymbols,names:operatorNames,operatorSites}=require('./operators');
 const { wrapLines } = require('./readability');
 const quote = JSON.stringify;
 function literal(value) {
@@ -37,14 +38,28 @@ function symbols() {
     return result;
   };
 }
+function statementExpr(value) {
+  if(!value.startsWith('(')||!value.endsWith(')'))return value;
+  let depth=0,quoted=false,escaped=false;
+  for(let i=0;i<value.length;i++){
+    const c=value[i];
+    if(quoted){if(escaped)escaped=false;else if(c==='\\')escaped=true;else if(c==='"')quoted=false;continue;}
+    if(c==='"'){quoted=true;continue;}
+    if(c==='(')depth++;
+    else if(c===')'&&--depth===0&&i!==value.length-1)return value;
+  }
+  return depth===0?value.slice(1,-1):value;
+}
 function bindings(target, aliases) {
   const name = symbols();
   return new Map(target.vars.map((v) => [v.id, aliases?.variables.get(v.id) || name(v.type === 'list' ? 'list_' : 'v_', v.name)]));
 }
 
-function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map(), scheduled = false, readability = {}, metadata = {}, types = null, aliases = null) {
+function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map(), scheduled = false, readability = {}, metadata = {}, types = null, aliases = null, operators = {mode:'off',proven:new Set()}) {
   const lines = ['extends "res://actor.gd"', ''];
   const name = symbols();
+  const operatorMap=operators.mode==='off'?null:operatorSites(t);
+  if(operatorMap)metadata.operatorSites=operatorMap.sites;
   const free = readability.contextFreeProcedures ? contextFreeProcedures(t) : new Set();
   const commands=readability.commandProcedures?commandProcedures(t):new Set();
   const context = variant => scheduled && !free.has(variant);
@@ -136,6 +151,32 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
   }
   function rawExpr(node) {
     const { opcode: op, inputs: a } = node;
+    // Optional counterexample-driven native-operator experiment. No
+    // duplicated operand evaluation: the probe/guard receives each raw
+    // operand once, and a trial writes the actual native GDScript operator.
+    if(operatorMap && Object.hasOwn(operatorSymbols,op) && !containsReporter(node)) {
+      const id=operatorMap.nodes.get(node);
+      const comparison=['op.less','op.greater','op.equals'].includes(op);
+      const cast=x=>x.opcode==='cast.toNumber';
+      const safe=x=>cast(x)||(x.type&&(x.type&~InputType.NUMBER)===0);
+      if(id && (comparison || (safe(a.left)&&safe(a.right)))) {
+        const operand=x=>expr(!comparison&&cast(x)?x.inputs.target:x);
+        if(operators.mode==='probe')return `probe_operator(${quote(id)}, ${quote(operatorNames[op])}, ${operand(a.left)}, ${operand(a.right)})`;
+        if(operators.mode==='guarded') {
+          const numeric=x=>{
+            const raw=!comparison&&cast(x)?x.inputs.target:x;
+            if(raw.opcode==='constant')return typeof raw.inputs.value==='number'&&!Number.isNaN(raw.inputs.value);
+            if(raw.opcode==='var.get')return types?.stable(t,raw.inputs.variable);
+            if(raw.opcode==='procedures.argument')return numericArg(owner.variant,raw.inputs.index);
+            return raw.opcode==='cast.toNumber'||(raw.type&&(raw.type&~InputType.NUMBER)===0);
+          };
+          if(numeric(a.left)&&numeric(a.right))return `(${operand(a.left)} ${operatorSymbols[op]} ${operand(a.right)})`;
+          return `native_operator(${quote(operatorNames[op])}, ${operand(a.left)}, ${operand(a.right)})`;
+        }
+        if(operators.mode==='trial'&&operators.proven.has(id))return `(${operand(a.left)} ${operatorSymbols[op]} ${operand(a.right)})`;
+        // Missing, unobserved or differing nodes go through normal emission.
+      }
+    }
     const infix = {
       'op.add': '+',
       'op.subtract': '-',
@@ -325,7 +366,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       const a = b.inputs;
       switch (b.opcode) {
         case 'control.if':
-          emit(`if ${expr(a.condition)}:`);
+          emit(`if ${readability.formatData?statementExpr(expr(a.condition)):expr(a.condition)}:`);
           stack(a.whenTrue.blocks, depth + 1);
           if (a.whenFalse.blocks.length) {
             emit('else:');
@@ -349,7 +390,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
               const condition=expr(a.condition);
               exprEmit(`if not (${condition}): break`);
               exprEmit=emit;
-            } else emit(`while ${expr(a.condition)}:`);
+            } else emit(`while ${readability.formatData?statementExpr(expr(a.condition)):expr(a.condition)}:`);
           }
           if (scheduled && owner.warp && !a.warpTimer) emit('    if not clock.consume_fuel(_ctx): '+finish());
           stack(a.do.blocks, depth + 1);
@@ -449,9 +490,17 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           const left=value.inputs?.left;
           const read=left?.opcode==='cast.toNumber'?left.inputs.target:left;
           const sign={'op.add':'+','op.subtract':'-','op.multiply':'*','op.divide':'/'}[value.opcode];
-          if(readability.collapseCasts && sign && read?.opcode==='var.get' && read.inputs.variable.id===a.variable.id && read.inputs.variable.scope===a.variable.scope && types?.stable(t,a.variable) && !containsReporter(value.inputs.right)) {
-            emit(`${ref(a.variable)} ${sign}= ${expr(value.inputs.right)}`);
-          } else emit(`${ref(a.variable)} = ${expr(value)}`);
+          const selfRead=sign && read?.opcode==='var.get' && read.inputs.variable.id===a.variable.id && read.inputs.variable.scope===a.variable.scope && !containsReporter(value.inputs.right);
+          const directTrial=operators.mode==='trial'&&operatorMap&&operators.proven.has(operatorMap.nodes.get(value));
+          if(selfRead && directTrial && !containsReporter(value)) {
+            const right=value.inputs.right;
+            emit(`${ref(a.variable)} ${sign}= ${statementExpr(expr(right.opcode==='cast.toNumber'?right.inputs.target:right))}`);
+          } else if(operators.mode==='off' && readability.collapseCasts && selfRead && types?.stable(t,a.variable)) {
+            emit(`${ref(a.variable)} ${sign}= ${statementExpr(expr(value.inputs.right))}`);
+          } else {
+            const generated=expr(value);
+            emit(`${ref(a.variable)} = ${readability.formatData?statementExpr(generated):generated}`);
+          }
           break;
         }
         case 'list.add':

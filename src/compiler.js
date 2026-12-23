@@ -1,4 +1,6 @@
 const fs = require('node:fs/promises');
+const {createHash}=require('node:crypto');
+const {operatorSettings}=require('./operators');
 const path = require('node:path');
 const { planHotspots, managedSource, csproj } = require('./hotspots');
 const { needsScheduler } = require('./scheduling');
@@ -18,7 +20,7 @@ async function prepare(buffer) {
   } finally {
     source.vm.quit();
   }
-  return { ir, zip: source.zip };
+  return { ir, zip: source.zip, sourceHash:createHash("sha256").update(buffer).digest("hex") };
 }
 
 async function compile(buffer, options) {
@@ -28,6 +30,7 @@ async function compile(buffer, options) {
 // Every candidate starts from the same TW trees. Diagnostics are local to one emission.
 async function emit(source, options = {}) {
   const profile = resolveProfile(options);
+  const operators=operatorSettings(options,source.sourceHash);
   const readability = resolveReadability(options.readability);
   const sourceMap = {format:"tw2gd/source-map-1",readability,actors:[]};
   const ir = { ...source.ir, errors: [...source.ir.errors] };
@@ -116,8 +119,9 @@ async function emit(source, options = {}) {
       metadata,
       types,
       aliases.get(t.name),
+      operators,
     );
-    if(readability.sourceMap)sourceMap.actors.push(metadata);
+    if(readability.sourceMap||operators.mode!=='off')sourceMap.actors.push(metadata);
     files.set(stem + '.gd', script);
     resources.push(`[ext_resource type="Script" path="res://${stem}.gd" id="${i + 2}"]`);
     nodes.push(
@@ -128,6 +132,7 @@ async function emit(source, options = {}) {
     );
   }
   if (ir.errors.length) return { ir, files: new Map() };
+  if(operators.mode!=='off')files.set('operator-sites.json',JSON.stringify({format:'tw2gd/operator-sites-1',source:source.sourceHash,mode:operators.mode,sites:sourceMap.actors.flatMap(a=>a.operatorSites||[])},null,2)+'\n');
   if(readability.sourceMap)files.set('source-map.json',JSON.stringify(sourceMap,null,2)+'\n');
   files.set('main.tscn', [...resources, '', ...nodes, ''].join('\n'));
   for (const file of ['actor.gd', 'main.gd', 'project.godot', 'effects.gdshader', 'pen_canvas.gd', 'collision.gd'])

@@ -258,3 +258,13 @@ func apply_replay_input() -> void:
 		elif e[1]=="mouse":
 			mouse_scratch=Vector2(e[2],e[3])
 			mouse_down_state=e[4]
+
+var operator_observations: Dictionary = {}
+func record_operator(site: String,result: String) -> void:
+	if not operator_observations.has(site):
+		operator_observations[site]={"match":0,"diff":0,"invalid":0}
+	operator_observations[site][result]+=1
+
+func _exit_tree() -> void:
+	if not operator_observations.is_empty():
+		print("TW2GD_OPERATOR_REPORT ",JSON.stringify(operator_observations))
