@@ -64,7 +64,7 @@ function lower({ vm, data }) {
       if (
         !vm.runtime.getIsHat(hat.opcode) &&
         (/^(motion|looks|sound|control|sensing|operator|data|pen|argument)_/.test(hat.opcode) ||
-          ['event_broadcast', 'event_broadcastandwait', 'procedures_call'].includes(hat.opcode))
+          ['event_broadcast', 'event_broadcastandwait', 'procedures_call','procedures_prototype'].includes(hat.opcode))
       ) {
         unattached.push({ id, opcode: hat.opcode });
         continue;
@@ -88,9 +88,9 @@ function lower({ vm, data }) {
         errors.push({ target: name, block: id, opcode: hat.opcode, reason: err.message });
       }
     }
-    const vars = Object.values(target.variables)
-      .filter((v) => v.type === '' || v.type === 'list')
-      .map(({ id, name, type, value }) => ({ id, name, type, value }));
+    const vars = Object.entries(target.variables)
+      .filter(([,v]) => v.type === '' || v.type === 'list')
+      .map(([key,{name,type,value}]) => ({id:key,name,type,value}));
     const { layerOrder, costumes, sounds, volume, currentCostume, rotationStyle } = data.targets[i];
     return {
       name,
@@ -112,6 +112,11 @@ function lower({ vm, data }) {
       rotationStyle,
     };
   });
+  for (let i=0;i<targets.length;i++) {
+    targets[i].vars=Object.entries(vm.runtime.targets[i].variables)
+      .filter(([,v])=>v.type===''||v.type==='list')
+      .map(([key,{name,type,value}])=>({id:key,name,type,value}));
+  }
   return { format: 'tw2gd/1', targets, errors, monitors: data.monitors || [] };
 }
 

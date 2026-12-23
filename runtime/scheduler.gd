@@ -203,6 +203,7 @@ func stop_all(job: ScriptThread) -> void:
 		else:
 			actor.clear_effects()
 			actor.stop_audio()
+			actor.clear_sound_effects()
 
 func broadcast_message(message: String) -> Array:
 	var jobs: Array = []

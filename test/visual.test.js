@@ -89,3 +89,35 @@ test('mono IMA ADPCM WAV converts to PCM, respecting the sample count', () => {
   assert.deepEqual([pcm.readInt16LE(44), pcm.readInt16LE(46), pcm.readInt16LE(48)], [0, 0, 13]);
   assert.throws(() => normalizeWav(Buffer.from('oops')), /Invalid WAV/);
 });
+
+test('native sound wait is interrupted by stop-all-sounds without ending scripts',async t=>{
+  const Zip=require('@turbowarp/jszip');
+  const {createHash}=require('node:crypto');
+  const src=await edit((b,p)=>{
+    for(const id of Object.keys(b))delete b[id];
+    const n=(opcode,parent,next,inputs={},fields={})=>({opcode,parent,next,inputs,fields,shadow:false,topLevel:false});
+    b.a={...n('event_whenflagclicked',null,'play'),topLevel:true,x:10,y:10};
+    b.play=n('sound_playuntildone','a','done',{SOUND_MENU:[1,[10,'tone']]});
+    b.done=n('looks_say','play',null,{MESSAGE:[1,[10,'finished']]});
+    b.b={...n('event_whenflagclicked',null,'wait'),topLevel:true,x:150,y:10};
+    b.wait=n('control_wait','b','stop',{DURATION:[1,[4,'0.1']]});
+    b.stop=n('sound_stopallsounds','wait','says');
+    b.says=n('looks_say','stop',null,{MESSAGE:[1,[10,'stop']]});
+  });
+  const zip=await Zip.loadAsync(src);
+  const project=JSON.parse(await zip.file('project.json').async('string'));
+  const rate=8000,samples=8000,wav=Buffer.alloc(44+samples*2);
+  wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);
+  wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);
+  wav.writeUInt32LE(rate,24);wav.writeUInt32LE(rate*2,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(samples*2,40);
+  const hash=createHash('md5').update(wav).digest('hex');
+  project.targets[1].sounds=[{name:'tone',assetId:hash,dataFormat:'wav',md5ext:hash+'.wav',rate,sampleCount:samples,format:''}];
+  zip.file(hash+'.wav',wav);
+  zip.file('project.json',JSON.stringify(project));
+  const result=await compile(await zip.generateAsync({type:'nodebuffer'}));assert.deepEqual(result.ir.errors,[]);
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tw2gd-audio-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const out=path.join(dir,'project');await writeProject(out,result);godot(out,'--import');
+  // Stop must release the 1-second wait within 10 logical frames.
+  const log=godot(out,'--fixed-fps','30','--quit-after','10','--','--trace-say');
+  assert.deepEqual(log.split('\n').filter(l=>l.startsWith('TW2GD_SAY ')).map(l=>JSON.parse(l.slice(10))),['stop','finished']);
+});

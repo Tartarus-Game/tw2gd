@@ -24,3 +24,5 @@ node scripts/community-case.js build/community-input build/interactions-communit
 社区 8 个工程：三份 Fibonacci 仍保持原有前缀差分一致；Scratch Performance Benchmark、Mandelbrot Fractal Explorer 和 Epic Pen Art 可在 Godot 导入并启动，但尚未进行完整原版输入/输出差分；spaghetti clicker 仍缺颜色碰撞与停止全部声音等；另一个源工程有悬空 block 引用。严格区分 boot 与 match。
 
 下一阶段优先：过程返回及 reporter procedure、原生颜色/物体碰撞、音频停止/特效、完整输入与随机数回放，以及标准积木分支覆盖。GPU 像素验证和真实项目整局行为验证未完成。
+
+自定义 reporter、原生音频和新的覆盖率审计见 [原生过程报告器](native-reporters.md)。

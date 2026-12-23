@@ -180,3 +180,7 @@ func refresh_monitors() -> void:
 		for id in monitors:
 			state[id] = [monitors[id].shown, monitors[id].actor.monitor_value(id)]
 		print("TW2GD_MONITORS ",JSON.stringify([frame,state]))
+
+func stop_all_audio() -> void:
+	for actor in actors:
+		actor.stop_audio()

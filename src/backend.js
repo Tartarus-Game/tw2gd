@@ -57,11 +57,69 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
   }
   function ref(v) {
     const global = v.scope === 'stage';
-    const ident = (global ? globals : locals).get(v.id);
+    const ident = (global ? globals : locals).get(String(v.id));
     if (!ident) return error(v.name, 'Unbound variable');
     return (global ? 'stage.' : '') + ident;
   }
+  let exprEmit;
+  const finish = () => owner.variant ? 'return ""' : 'return';
+  function containsReporter(node) {
+    if (!node || typeof node !== 'object') return false;
+    if (node.opcode === 'procedures.call' && node.type !== undefined) return true;
+    return Object.values(node).some(containsReporter);
+  }
+  function freeze(value) {
+    if (!exprEmit) return error('procedures.call','Reporter in an unsupported event predicate');
+    const temp = name('value_', 'tmp');
+    exprEmit(`var ${temp}: Variant = ${value}`);
+    return temp;
+  }
+  function procCall(a, asInput) {
+    const p = procs.get(a.variant);
+    if (!p) return error('procedures.call','Missing ' + a.variant);
+    if (!scheduled && p.yields) return error('procedures.call','Yielding call requires scheduler');
+    const recursive = scheduled && !owner.warp && owner.name === p.name;
+    const capture = recursive || a.arguments.some(containsReporter);
+    const args = a.arguments.map(arg => capture ? freeze(expr(arg)) : expr(arg));
+    if (recursive) {
+      exprEmit('await clock.yield_thread(_ctx)');
+      exprEmit('if _ctx.stopped: '+finish());
+    }
+    const call = `${p.yields ? 'await ' : ''}${p.fn}(${[...(scheduled?['_ctx']:[]),...args].join(', ')})`;
+    if (asInput) {
+      const temp = freeze(call);
+      if (scheduled) exprEmit('if _ctx.stopped: '+finish());
+      return temp;
+    }
+    return call;
+  }
   function expr(node) {
+    if (!containsReporter(node)) return rawExpr(node);
+    if (!exprEmit) return error('procedures.call','Reporter in an unsupported event predicate');
+    if (node.opcode === 'procedures.call') return procCall(node.inputs,true);
+    if (node.opcode === 'op.and' || node.opcode === 'op.or') {
+      const a = node.inputs;
+      const temp = freeze(expr(a.left));
+      const prev = exprEmit;
+      prev(`if ${node.opcode==='op.or'?'not ':''}truth(${temp}):`);
+      exprEmit = line => prev('    '+line);
+      const rhs = expr(a.right);
+      exprEmit(`${temp} = ${rhs}`);
+      exprEmit = prev;
+      return temp;
+    }
+    // Once there is a reporter anywhere in an input expression, materialize
+    // operands in source order. This keeps reads before calls that write their
+    // variables and permits cancellation before committing parent side effects.
+    function ordered(value) {
+      if (!value || typeof value !== 'object') return value;
+      if (Array.isArray(value)) return value.map(ordered);
+      if (value.opcode && value.inputs) return {opcode:'temporary',inputs:{name:freeze(expr(value))}};
+      return Object.fromEntries(Object.entries(value).map(([key,child])=>[key,ordered(child)]));
+    }
+    return rawExpr({...node,inputs:ordered(node.inputs)});
+  }
+  function rawExpr(node) {
     const { opcode: op, inputs: a } = node;
     const infix = {
       'op.add': '+',
@@ -86,6 +144,8 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     switch (op) {
       case 'constant':
         return literal(a.value);
+      case 'temporary': return a.name;
+      case 'noop': return '""';
       case 'var.get':
         return ref(a.variable);
       case 'procedures.argument':
@@ -132,6 +192,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         return '(Time.get_unix_time_from_system() - 946684800.0) / 86400.0';
       case 'compat':
         if (a.opcode === 'sound_volume') return 'sound_volume';
+        if (['sensing_userid','motion_xscroll','motion_yscroll'].includes(a.opcode)) return 'null'; // pinned TW primitives return undefined
         if (a.opcode === 'event_whengreaterthan') {
           const menu = a.fields.WHENGREATERTHANMENU;
           const threshold = expr(a.inputs.VALUE);
@@ -208,6 +269,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     const emit = (s) => lines.push(indent + s);
     if (!blocks.length) emit('pass');
     for (const b of blocks) {
+      exprEmit = emit;
       current = b.blockId;
       const a = b.inputs;
       switch (b.opcode) {
@@ -230,48 +292,66 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           } else {
             if (!scheduled && (!b.yields || a.warpTimer))
               error(b.opcode, 'Unbounded warp loop needs a scheduler budget');
-            emit(`while ${expr(a.condition)}:`);
+            if (containsReporter(a.condition)) {
+              emit('while true:');
+              exprEmit = s => emit('    '+s);
+              const condition=expr(a.condition);
+              exprEmit(`if not (${condition}): break`);
+              exprEmit=emit;
+            } else emit(`while ${expr(a.condition)}:`);
           }
-          if (scheduled && owner.warp) emit('    if not clock.consume_fuel(_ctx): return');
+          if (scheduled && owner.warp && !a.warpTimer) emit('    if not clock.consume_fuel(_ctx): '+finish());
           stack(a.do.blocks, depth + 1);
           if (scheduled && owner.warp && a.warpTimer) {
             emit('    if clock.warp_stuck():');
             emit('        '+yieldCode);
-            emit('        if _ctx.stopped: return');
+            emit('        if _ctx.stopped: '+finish());
           } else if (scheduled ? !owner.warp : b.yields) {
             emit('    '+yieldCode);
-            if (scheduled) emit('    if _ctx.stopped: return');
+            if (scheduled) emit('    if _ctx.stopped: '+finish());
           }
           break;
         }
         case 'control.for': {
           const loop = name('loop_', 'index');
           emit(`var ${loop} := 0`);
-          emit(`while ${loop} < ${expr(a.count)}:`);
+          if (containsReporter(a.count)) {
+            emit('while true:');
+            exprEmit=s=>emit('    '+s);
+            const limit=expr(a.count);
+            exprEmit(`if not (${loop} < ${limit}): break`);
+            exprEmit=emit;
+          } else emit(`while ${loop} < ${expr(a.count)}:`);
           emit(`    ${loop} += 1`);
           emit(`    ${ref(a.variable)} = float(${loop})`);
-          if (!b.yields) emit('    if not clock.consume_fuel(_ctx): return');
+          if (!b.yields) emit('    if not clock.consume_fuel(_ctx): '+finish());
           stack(a.do.blocks,depth+1);
-          if (b.yields) { emit('    '+yieldCode); emit('    if _ctx.stopped: return'); }
+          if (b.yields) { emit('    '+yieldCode); emit('    if _ctx.stopped: '+finish()); }
           break;
         }
         case 'control.wait':
           emit(scheduled ? `await clock.wait_thread_seconds(_ctx, ${expr(a.seconds)}, ${owner.warp})` : `await clock.wait_seconds(${expr(a.seconds)})`);
-          if (scheduled) emit('if _ctx.stopped: return');
+          if (scheduled) emit('if _ctx.stopped: '+finish());
           break;
         case 'control.waitUntil':
-          emit(`while not (${expr(a.condition)}):`);
+          if (containsReporter(a.condition)) {
+            emit('while true:');
+            exprEmit=s=>emit('    '+s);
+            const condition=expr(a.condition);
+            exprEmit(`if ${condition}: break`);
+            exprEmit=emit;
+          } else emit(`while not (${expr(a.condition)}):`);
           emit('    '+yieldCode);
-          if (scheduled) emit('    if _ctx.stopped: return');
+          if (scheduled) emit('    if _ctx.stopped: '+finish());
           break;
         case 'control.stopScript':
           // TurboWarp stop-this-script normally returns from a custom
           // command (not its calling script). At a hat it retires the thread.
-          emit('return');
+          emit(finish());
           break;
         case 'control.stopAll':
           emit('clock.stop_all(_ctx)');
-          emit('return');
+          emit(finish());
           break;
         case 'control.stopOthers':
           emit('clock.stop_others(self, _ctx)');
@@ -281,7 +361,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           break;
         case 'event.broadcastAndWait':
           emit(`await clock.wait_threads(_ctx, clock.broadcast_message(${expr(a.broadcast)}))`);
-          emit('if _ctx.stopped: return');
+          emit('if _ctx.stopped: '+finish());
           break;
         case 'control.createClone':
           emit(`clock.create_clone(self,${expr(a.target)})`);
@@ -289,20 +369,19 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         case 'control.deleteClone':
           emit('if is_clone:');
           emit('    clock.remove_clone(self, _ctx)');
-          emit('    return');
+          emit('    '+finish());
           break;
-        case 'procedures.call': {
-          const p = procs.get(a.variant);
-          if (!p) {
-            error(b.opcode, 'Missing ' + a.variant);
-            break;
-          }
-          if (b.yields && !scheduled) error(b.opcode, 'Recursive non-warp call');
-          const inputs = [...(scheduled?['_ctx']:[]), ...a.arguments.map(expr)];
-          emit(`${p.yields ? 'await ' : ''}${p.fn}(${inputs.join(', ')})`);
-          if (scheduled) emit('if _ctx.stopped: return');
+        case 'procedures.call':
+          emit(procCall(a,false));
+          if(scheduled) emit('if _ctx.stopped: '+finish());
           break;
-        }
+        case 'procedures.return':
+          if(owner.variant) emit('return '+expr(a.value));
+          else emit(finish());
+          break;
+        case 'noop':
+          emit('pass');
+          break;
         case 'var.show': case 'var.hide':
         case 'list.show': case 'list.hide':
           emit(`clock.set_monitor_visibility(${literal((a.variable || a.list).id)}, ${b.opcode.endsWith('.show')})`);
@@ -376,35 +455,49 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
           else if (a.opcode === 'motion_glidesecstoxy' || a.opcode === 'motion_glideto') {
             const destination = a.opcode === 'motion_glideto' ? `target_position(${expr(inputs.TO)})` : `Vector2(number(${expr(inputs.X)}), number(${expr(inputs.Y)}))`;
             emit(`await clock.glide_thread(_ctx, number(${expr(inputs.SECS)}), ${destination})`);
-            emit('if _ctx.stopped: return');
+            emit('if _ctx.stopped: '+finish());
+          }
+          else if (['motion_scroll_right','motion_scroll_up','motion_align_scene','looks_setstretchto','looks_changestretchby','looks_hideallsprites'].includes(a.opcode)) {
+            // These specific obsolete primitives are no-ops in the pinned VM;
+            // their inputs are still evaluated for side effects.
+            for(const item of Object.values(inputs)) freeze(expr(item));
+            emit('pass');
+          }
+          else if (a.opcode === 'sound_stopallsounds') emit('clock.stop_all_audio()');
+          else if (a.opcode === 'sound_cleareffects') emit('clear_sound_effects()');
+          else if (a.opcode === 'sound_seteffectto' || a.opcode === 'sound_changeeffectby') {
+            emit(`set_sound_effect(${literal(a.fields.EFFECT.toLowerCase())}, number(${expr(inputs.VALUE)}), ${a.opcode === 'sound_changeeffectby'})`);
+            emit('await clock.wait_thread_seconds(_ctx, 0.0, false)');
+            emit('if _ctx.stopped: '+finish());
           }
           else if (a.opcode === 'sound_setvolumeto' || a.opcode === 'sound_changevolumeby') {
             emit(`set_sound_volume(number(${expr(inputs.VOLUME)}), ${a.opcode === 'sound_changevolumeby'})`);
             emit('await clock.wait_thread_seconds(_ctx, 0.0, false)');
-            emit('if _ctx.stopped: return');
+            emit('if _ctx.stopped: '+finish());
           }
           else if (a.opcode === 'looks_sayforsecs' || a.opcode === 'looks_thinkforsecs') {
             const token = name('bubble_', 'usage');
             const kind = a.opcode === 'looks_thinkforsecs' ? 'think' : 'say';
             emit(`var ${token} := say_message(${expr(inputs.MESSAGE)}, ${literal(kind)})`);
             emit(`await clock.wait_thread_seconds(_ctx, number(${expr(inputs.SECS)}), false)`);
-            emit('if _ctx.stopped: return');
+            emit('if _ctx.stopped: '+finish());
             emit(`clear_speech(${token})`);
           }
           else if (a.opcode === 'sensing_askandwait') {
             emit(`await clock.ask_thread(_ctx, text_of(${expr(inputs.QUESTION)}))`);
-            emit('if _ctx.stopped: return');
+            emit('if _ctx.stopped: '+finish());
           }
           else if (a.opcode === 'looks_switchbackdroptoandwait') {
             if (scheduled) {
               emit(`await clock.wait_threads(_ctx, clock.switch_backdrop(${expr(inputs.BACKDROP)}))`);
-              emit('if _ctx.stopped: return');
+              emit('if _ctx.stopped: '+finish());
             } else error(a.opcode);
           }
-          else if (a.opcode === 'sound_play' || a.opcode === 'sound_playuntildone')
-            emit(
-              `${a.opcode === 'sound_playuntildone' ? 'await ' : ''}play_sound(${expr(inputs.SOUND_MENU)}, ${a.opcode === 'sound_playuntildone'})`,
-            );
+          else if (a.opcode === 'sound_play' || a.opcode === 'sound_playuntildone') {
+            const wait = a.opcode === 'sound_playuntildone';
+            emit(`${wait ? 'await ' : ''}play_sound(${expr(inputs.SOUND_MENU)}, ${wait}${scheduled?', _ctx':''})`);
+            if (scheduled && wait) emit('if _ctx.stopped: '+finish());
+          }
           else error(a.opcode, 'Unsupported TW compatibility operation');
           break;
         }
@@ -548,6 +641,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
   }
   for (const s of [...t.scripts, ...procs.values()]) {
     owner = s;
+    exprEmit = null;
     current = s.id;
     let fn = s.fn;
     if (!s.variant) {
@@ -583,7 +677,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     params = s.args.map((a) => argName('arg_', a));
     lines.push(
       '',
-      `func ${fn}(${[...(scheduled?['_ctx']:[]),...params.map((p, i) => p + (signatures.get(s.variant)?.[i] ? ': float' : ': Variant'))].join(', ')}) -> void:`,
+      `func ${fn}(${[...(scheduled?['_ctx']:[]),...params.map((p, i) => p + (signatures.get(s.variant)?.[i] ? ': float' : ': Variant'))].join(', ')}) -> ${s.variant ? 'Variant' : 'void'}:`,
     );
     const capture = (kind) =>
       lines.push(
@@ -608,10 +702,11 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         capture('exit');
         lines[lines.length - 1] = '    ' + lines[lines.length - 1];
       }
-      lines.push('        return', '    clock.hot_fallbacks += 1');
+      lines.push('        return ""', '    clock.hot_fallbacks += 1');
     }
     stack(s.event === 'event_whengreaterthan' && scheduled ? s.body.slice(1) : s.body);
     if (probe) capture(s.variant ? 'exit' : 'done');
+    if (s.variant) lines.push('    return ""');
   }
   const callHat = (site,fn,restart) => scheduled ?
     `clock.enqueue(self, ${quote(site)}, Callable(self,${quote(fn)}), ${restart})` : `${fn}()`;

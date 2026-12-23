@@ -88,7 +88,7 @@ func switch_costume(value: Variant) -> void:
 # for comparisons; arithmetic casts alone replace it with zero.
 static func raw_number(value: Variant) -> float:
 	if not value is String:
-		return 0.0 if value == null else float(value)
+		return NAN if is_same(value,null) else float(value)
 	var text: String = value.strip_edges()
 	# JS trim includes the non-ASCII whitespace used by comparison fixtures.
 	var whitespace := [0x00a0,0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,0x2005,
@@ -131,6 +131,8 @@ static func truth(value: Variant) -> bool:
 	return bool(value)
 
 static func text_of(value: Variant) -> String:
+	if is_same(value,null):
+		return "undefined"
 	if value is float:
 		if is_nan(value):
 			return "NaN"
@@ -380,7 +382,54 @@ var scratch_name := ""
 var audio_library: Array = []
 var sound_volume := 100.0
 
-func play_sound(value: Variant, wait: bool) -> void:
+
+var sound_pitch := 0.0
+var sound_pan := 0.0
+var audio_generation := 0
+var audio_tokens := {}
+var audio_players := {}
+var audio_bus_name := ""
+var audio_panner: AudioEffectPanner
+
+func audio_bus() -> String:
+	if audio_bus_name.is_empty():
+		audio_bus_name = "tw2gd_" + str(get_instance_id())
+		AudioServer.add_bus()
+		var index := AudioServer.bus_count - 1
+		AudioServer.set_bus_name(index,audio_bus_name)
+		audio_panner = AudioEffectPanner.new()
+		audio_panner.pan = sound_pan/100.0
+		AudioServer.add_bus_effect(index,audio_panner)
+	return audio_bus_name
+
+func set_sound_effect(effect: String, value: float, relative: bool) -> void:
+	if effect == "pitch":
+		sound_pitch = clampf(value + (sound_pitch if relative else 0.0),-360.0,360.0)
+	elif effect == "pan":
+		sound_pan = clampf(value + (sound_pan if relative else 0.0),-100.0,100.0)
+	else:
+		return
+	if audio_panner:
+		audio_panner.pan = sound_pan/100.0
+	for player in audio_players.values():
+		if is_instance_valid(player):
+			player.pitch_scale = pow(2.0,sound_pitch/120.0)
+
+func clear_sound_effects() -> void:
+	set_sound_effect("pitch",0.0,false)
+	set_sound_effect("pan",0.0,false)
+
+func finish_sound(index: int, token: int) -> void:
+	if audio_tokens.get(index,-1) != token:
+		return
+	audio_tokens.erase(index)
+	var player = audio_players.get(index)
+	audio_players.erase(index)
+	if is_instance_valid(player):
+		player.stop()
+		player.queue_free()
+
+func play_sound(value: Variant, wait: bool, context = null) -> void:
 	if audio_library.is_empty():
 		return
 	var index := -1
@@ -390,24 +439,44 @@ func play_sound(value: Variant, wait: bool) -> void:
 			break
 	if index < 0:
 		index = posmod(int(scratch_round(number(value))) - 1, audio_library.size())
+	if audio_tokens.has(index):
+		finish_sound(index,audio_tokens[index])
+	audio_generation += 1
+	var token := audio_generation
+	audio_tokens[index] = token
 	var stream: AudioStream = audio_library[index][1]
-	# Headless verification has no audio device. Wait on the logical clock
-	# instead of leaving a dummy playback alive at forced test shutdown.
-	if DisplayServer.get_name() == "headless":
-		if wait:
-			await clock.wait_seconds(stream.get_length())
+	var headless := DisplayServer.get_name() == "headless"
+	if not headless:
+		var player := AudioStreamPlayer.new()
+		player.stream = stream
+		player.bus = audio_bus()
+		player.pitch_scale = pow(2.0,sound_pitch/120.0)
+		player.volume_db = linear_to_db(maxf(sound_volume / 100.0, 0.00001))
+		add_child(player)
+		audio_players[index] = player
+		player.finished.connect(func(): finish_sound(index,token),CONNECT_ONE_SHOT)
+		player.play()
+	if not wait:
 		return
-	var player := AudioStreamPlayer.new()
-	player.stream = stream
-	player.volume_db = linear_to_db(maxf(sound_volume / 100.0, 0.00001))
-	add_child(player)
-	player.play()
-	if wait:
-		while player.playing:
+	var remaining := stream.get_length()
+	while audio_tokens.get(index,-1) == token:
+		if context:
+			await clock.wait_thread_seconds(context,0.0,false)
+			if context.stopped:
+				finish_sound(index,token)
+				return
+		else:
 			await clock.tick
-		player.queue_free()
-	else:
-		player.finished.connect(player.queue_free, CONNECT_ONE_SHOT)
+		if headless:
+			remaining -= pow(2.0,sound_pitch/120.0) / Engine.physics_ticks_per_second
+			if remaining <= 0.0:
+				finish_sound(index,token)
+
+func _exit_tree() -> void:
+	if not audio_bus_name.is_empty():
+		var index := AudioServer.get_bus_index(audio_bus_name)
+		if index > 0:
+			AudioServer.remove_bus(index)
 
 static func scratch_integer(value: Variant) -> bool:
 	if value is String:
@@ -499,6 +568,8 @@ func copy_actor_state(other) -> void:
 	visible = other.visible
 	costume = other.costume
 	sound_volume = other.sound_volume
+	sound_pitch = other.sound_pitch
+	sound_pan = other.sound_pan
 	clear_effects()
 	for effect in other.effects:
 		if other.effects[effect] != 0.0:
@@ -512,6 +583,8 @@ func copy_actor_state(other) -> void:
 	refresh()
 
 func stop_audio() -> void:
+	audio_tokens.clear()
+	audio_players.clear()
 	for child in get_children():
 		if child is AudioStreamPlayer:
 			child.stop()
@@ -550,7 +623,7 @@ static func list_contents(items: Array) -> String:
 	var texts := PackedStringArray()
 	var one_character := true
 	for item in items:
-		var text := text_of(item)
+		var text := "" if is_same(item,null) else text_of(item)
 		texts.append(text)
 		one_character = one_character and utf16_length(text) == 1
 	return ("" if one_character else " ").join(texts)

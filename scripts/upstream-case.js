@@ -30,6 +30,23 @@ const scheduledFiles = new Set([
   'tw-when-backdrop-switches-to-next-backdrop.sb3',
   'tw-when-backdrop-switches-to-switch-backdrop-to.sb3',
   'tw-broadcast-id-and-name-desync.sb3',
+  'tw-analyze-yields-due-to-direct-recursion.sb3',
+  'tw-automatic-variable-creation-literal-null-id.sb3',
+  'tw-custom-report-repeat.sb3',
+  'tw-loop-input-changes-variable-type.sb3',
+  'tw-procedure-return-exit-state-analysis.sb3',
+  'tw-procedure-return-non-existant.sb3',
+  'tw-procedure-return-non-existent.sb3',
+  'tw-procedure-return-recursion.sb3',
+  'tw-procedure-return-side-effect-analysis.sb3',
+  'tw-procedure-return-simple.sb3',
+  'tw-procedure-return-stops-scripts.sb3',
+  'tw-procedure-return-warp.sb3',
+  'tw-warp-repeat-until-timer-greater-than.sb3',
+  'tw-exit-state-accounts-for-yields-in-procedures.sb3',
+  'tw-obsolete-blocks.sb3',
+  'tw-promise-loop-double-yield-kouzeru.sb3',
+  'tw-procedure-prototype-exists-but-not-definition-549160843.sb3',
 ]);
 const runFiles = new Set([
   ...scheduledFiles,
@@ -67,6 +84,7 @@ async function original(file) {
       virtualFrame = frame;
       if (scheduled) {
         rt._step(); // includes newly scheduled broadcasts, clones and edge hats
+        await new Promise(resolve => setImmediate(resolve)); // compatibility-layer promises resolve between frames
       } else {
         rt.currentMSecs = Math.round((frame * 1000) / 30);
         for (const thread of active)
@@ -80,7 +98,7 @@ async function original(file) {
   }
 }
 
-async function run(out) {
+async function run(out, staticOnly = false) {
   await fs.mkdir(path.dirname(out), { recursive: true });
   await fs.mkdir(out);
   const report = [];
@@ -103,7 +121,7 @@ async function run(out) {
         continue;
       }
       row.status = 'codegen';
-      if (!runFiles.has(path.basename(file))) continue;
+      if (staticOnly || !runFiles.has(path.basename(file))) continue;
       const dir = path.join(out, path.basename(file, '.sb3'));
       await writeProject(dir, result);
       const p = spawnSync(process.execPath, [__filename, '--reference', file], {
@@ -174,7 +192,7 @@ async function run(out) {
 }
 if (require.main === module) {
   const operation =
-    process.argv[2] === '--reference' ? original(process.argv[3]) : run(process.argv[2]);
+    process.argv[2] === '--reference' ? original(process.argv[3]) : run(process.argv[2],process.argv.includes('--static-only'));
   operation.catch((e) => {
     console.error(e.message);
     process.exitCode = 1;
