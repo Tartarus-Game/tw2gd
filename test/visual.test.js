@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
-const { spawnSync } = require('node:child_process');
+const { godot } = require('../src/lab/godot');
 const { edit } = require('./helpers');
 const { compile, writeProject } = require('../src/compiler');
 const { normalizeWav } = require('../src/audio');
@@ -47,17 +47,8 @@ test('native effect parameters, pen point/atomic movement, stamp and clear', asy
   t.after(() => fs.rm(temp, { recursive: true, force: true }));
   const dir = path.join(temp, 'project');
   await writeProject(dir, result);
-  function godot(...args) {
-    const p = spawnSync(process.env.GODOT || 'godot', ['--headless', '--path', dir, ...args], {
-      encoding: 'utf8',
-      timeout: 90000,
-    });
-    assert.equal(p.status, 0, p.stderr);
-    assert.doesNotMatch(p.stderr + p.stdout, /SCRIPT ERROR:|ERROR:/);
-    return p.stdout;
-  }
-  godot('--import');
-  const output = godot('--fixed-fps', '30', '--quit-after', '4', '--', '--trace-visual');
+  godot(dir, '--import');
+  const output = godot(dir, '--fixed-fps', '30', '--quit-after', '4', '--', '--trace-visual');
   const frames = output
     .split('\n')
     .filter((l) => l.startsWith('TW2GD_VIS '))

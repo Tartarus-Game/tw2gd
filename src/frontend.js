@@ -52,11 +52,23 @@ function lower({ vm, data }) {
   const errors = [];
   const targets = vm.runtime.targets.map((target, i) => {
     const scripts = [],
+      unattached = [],
       procedures = new Map();
     const name = target.getName();
     for (const id of target.blocks.getScripts()) {
       const hat = target.blocks.getBlock(id);
       if (hat.opcode === 'procedures_definition') continue; // reached via TW dependencies
+      // Scratch starts hats, not loose top-level stacks/reporters in the editor.
+      // Record those native stacks for provenance instead of treating them as events.
+      // Unknown extension hats remain diagnostics rather than silently omitted.
+      if (
+        !vm.runtime.getIsHat(hat.opcode) &&
+        (/^(motion|looks|sound|control|sensing|operator|data|pen|argument)_/.test(hat.opcode) ||
+          ['event_broadcast', 'event_broadcastandwait', 'procedures_call'].includes(hat.opcode))
+      ) {
+        unattached.push({ id, opcode: hat.opcode });
+        continue;
+      }
       const thread = new Thread(id);
       thread.target = target;
       thread.blockContainer = target.blocks;
@@ -83,6 +95,7 @@ function lower({ vm, data }) {
       stage: target.isStage,
       vars,
       scripts,
+      unattached,
       procedures: [...procedures.values()],
       x: target.x,
       y: target.y,

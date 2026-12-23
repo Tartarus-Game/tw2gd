@@ -27,6 +27,14 @@ func _observe() -> void:
 			states.append(actor.snapshot())
 		print("TW2GD ", JSON.stringify([frame, states], "", true, true))
 
+	if "--trace-behavior" in OS.get_cmdline_user_args():
+		var behavior := []
+		for actor in actors:
+			behavior.append({"name":actor.scratch_name, "state":actor.snapshot(),
+				"direction":actor.heading, "size":actor.size_percent, "visible":actor.visible,
+				"costume":actor.costume, "effects":actor.effects})
+		print("TW2GD_BEHAVIOR ", JSON.stringify([frame, behavior], "", true, true))
+
 	if "--trace-visual" in OS.get_cmdline_user_args():
 		var visual := []
 		for actor in actors:

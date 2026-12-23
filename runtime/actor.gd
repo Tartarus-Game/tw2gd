@@ -78,29 +78,81 @@ func switch_costume(value: Variant) -> void:
 			return
 	costume = posmod(int(scratch_round(number(value))) - 1, outfits.size())
 
-static func number(value: Variant) -> float:
-	if value is String and not value.strip_edges().is_valid_float():
+# JavaScript Number conversion used by the pinned TurboWarp VM. Keep raw NaN
+# for comparisons; arithmetic casts alone replace it with zero.
+static func raw_number(value: Variant) -> float:
+	if not value is String:
+		return 0.0 if value == null else float(value)
+	var text: String = value.strip_edges()
+	# JS trim includes the non-ASCII whitespace used by comparison fixtures.
+	var whitespace := [0x00a0,0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,0x2005,
+		0x2006,0x2007,0x2008,0x2009,0x200a,0x2028,0x2029,0x202f,0x205f,0x3000,0xfeff]
+	while not text.is_empty() and whitespace.has(text.unicode_at(0)):
+		text = text.substr(1).strip_edges()
+	while not text.is_empty() and whitespace.has(text.unicode_at(text.length()-1)):
+		text = text.substr(0,text.length()-1).strip_edges()
+	if text.is_empty():
 		return 0.0
-	var converted := float(value)
+	if text == "Infinity" or text == "+Infinity":
+		return INF
+	if text == "-Infinity":
+		return -INF
+	if text.length() > 2 and text[0] == "0":
+		var base := {"x":16,"b":2,"o":8}.get(text[1].to_lower(),0) as int
+		if base > 0:
+			var result := 0.0
+			for i in range(2,text.length()):
+				var digit := "0123456789abcdef".find(text[i].to_lower())
+				if digit < 0 or digit >= base:
+					return NAN
+				result = result*base + digit
+			return result
+	return text.to_float() if text.is_valid_float() else NAN
+
+static func number(value: Variant) -> float:
+	if value is float:
+		return 0.0 if is_nan(value) else value
+	if value is int:
+		return float(value)
+	var converted := raw_number(value)
 	return 0.0 if is_nan(converted) else converted
 
 static func truth(value: Variant) -> bool:
 	if value is String:
 		return value != "" and value != "0" and value.to_lower() != "false"
+	if value is float and is_nan(value):
+		return false
 	return bool(value)
 
 static func text_of(value: Variant) -> String:
-	if value is float and is_finite(value) and absf(value) < 9.0e18 and value == floorf(value):
-		return str(int(value))
+	if value is float:
+		if is_nan(value):
+			return "NaN"
+		if is_inf(value):
+			return "Infinity" if value > 0.0 else "-Infinity"
+		if absf(value) < 9.0e18 and value == floorf(value):
+			return str(int(value))
 	return str(value)
 
+static func not_actually_zero(value: Variant) -> bool:
+	if not value is String:
+		return false
+	for c in value:
+		if c == "\t" or c in "0123456789":
+			return false
+	return true
+
 static func compare(a: Variant, b: Variant) -> int:
-	if (a is String and not a.strip_edges().is_valid_float()) or (b is String and not b.strip_edges().is_valid_float()):
+	var left := raw_number(a)
+	var right := raw_number(b)
+	if left == 0.0 and not_actually_zero(a):
+		left = NAN
+	elif right == 0.0 and not_actually_zero(b):
+		right = NAN
+	if is_nan(left) or is_nan(right):
 		var x := text_of(a).to_lower()
 		var y := text_of(b).to_lower()
 		return 0 if x == y else (-1 if x < y else 1)
-	var left := number(a)
-	var right := number(b)
 	return 0 if left == right else (-1 if left < right else 1)
 
 static func scratch_round(value: float) -> float:
@@ -170,6 +222,8 @@ func say_message(message: Variant) -> void:
 		label.add_theme_constant_override("outline_size", 5)
 		add_child(label)
 	label.text = text_of(message)
+	if "--trace-say" in OS.get_cmdline_user_args():
+		print("TW2GD_SAY ", JSON.stringify(label.text))
 
 # Visual state is per actor, while the pen surface is shared by the whole stage.
 var effects := {"color": 0.0, "fisheye": 0.0, "whirl": 0.0, "pixelate": 0.0, "mosaic": 0.0, "brightness": 0.0, "ghost": 0.0}
@@ -402,3 +456,12 @@ func bounce_at_edge() -> void:
 	var dx := maxf(0.0, -bounds.position.x) - maxf(0.0, bounds.end.x - 480.0)
 	var dy := maxf(0.0, -bounds.position.y) - maxf(0.0, bounds.end.y - 360.0)
 	set_xy(scratch_x + dx, scratch_y - dy)
+
+static func scratch_mod(left: float, right: float) -> float:
+	if right == 0.0 or is_inf(left) or is_nan(left) or is_nan(right):
+		return NAN
+	var remainder := fmod(left,right)
+	return remainder + right if remainder*right < 0.0 else remainder
+
+static func exact_float(bits: String) -> float:
+	return bits.hex_decode().decode_double(0)

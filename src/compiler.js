@@ -1,5 +1,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { planHotspots, managedSource, csproj } = require('./hotspots');
 const { normalizeWav } = require('./audio');
 const { resolveProfile } = require('./profiles');
 const { load, lower } = require('./frontend');
@@ -27,6 +28,7 @@ async function emit(source, options = {}) {
   const files = new Map();
   const targets = ir.targets.slice().sort((a, b) => Number(b.stage) - Number(a.stage));
   const globals = bindings(targets[0]);
+  const hot = options.csharpHotspots ? planHotspots(targets) : null;
   const names = symbols();
   const resources = [
     '[gd_scene format=3]',
@@ -87,6 +89,7 @@ async function emit(source, options = {}) {
       ir.errors,
       profile,
       options.probe,
+      hot?.perTarget.get(t),
     );
     files.set(stem + '.gd', script);
     resources.push(`[ext_resource type="Script" path="res://${stem}.gd" id="${i + 2}"]`);
@@ -111,6 +114,46 @@ async function emit(source, options = {}) {
         '\tif "--closure-replay" in OS.get_cmdline_user_args():\n\t\treplay_closures()\n\t\treturn\n\tfor actor in actors:\n\t\tactor.green_flag()',
       );
     files.set('main.gd', main + '\n' + observer);
+  }
+  if (hot) {
+    files.set(
+      'hotspots.json',
+      JSON.stringify(
+        {
+          format: 'tw2gd/hotspots-1',
+          kernels: hot.kernels.map(({ body, ...metadata }) => metadata),
+          rejected: hot.rejected,
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    if (hot.kernels.length) {
+      files.set('HotKernels.cs', managedSource(hot.kernels));
+      files.set('Tw2gd.csproj', csproj);
+      files.set(
+        'project.godot',
+        files
+          .get('project.godot')
+          .toString()
+          .replace('"GL Compatibility")', '"GL Compatibility", "C#")') +
+          '\n[dotnet]\nproject/assembly_name="Tw2gd"\n',
+      );
+      files.set(
+        'main.gd',
+        files
+          .get('main.gd')
+          .toString()
+          .replace(
+            'var frame := 0',
+            'var frame := 0\nvar hot_kernels = preload("res://HotKernels.cs").new()\nvar hot_hits := 0\nvar hot_fallbacks := 0',
+          )
+          .replace(
+            'func _observe() -> void:',
+            'func _observe() -> void:\n\tif "--trace-hotspots" in OS.get_cmdline_user_args():\n\t\tprint("TW2GD_HOT ", JSON.stringify([hot_hits,hot_fallbacks]))',
+          ),
+      );
+    }
   }
   return { ir, files };
 }

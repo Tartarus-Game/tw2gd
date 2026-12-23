@@ -1,15 +1,25 @@
 const { spawnSync } = require('node:child_process');
 
 function godot(out, ...args) {
-  const p = spawnSync(process.env.GODOT || 'godot', ['--headless', '--path', out, ...args], {
-    encoding: 'utf8',
-    timeout: 90000,
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  if (p.error) throw p.error;
-  if (p.status !== 0 || /ERROR:|SCRIPT ERROR/.test(p.stdout + p.stderr))
-    throw Error(p.stdout + p.stderr);
-  return p.stdout;
+  const importing = args.includes('--import');
+  for (let attempt = 0; attempt < (importing ? 2 : 1); attempt++) {
+    const p = spawnSync(process.env.GODOT || 'godot', ['--headless', '--path', out, ...args], {
+      encoding: 'utf8',
+      timeout: 90000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (p.error) throw p.error;
+    const all = p.stdout + p.stderr;
+    // Godot 4.8 occasionally reports this editor singleton during shutdown
+    // after an otherwise complete import (including non-Mono). Retry that exact
+    // editor-only diagnostic once; never ignore a runtime or script error.
+    const shutdown =
+      /ERROR: Parameter "singleton" is null\.\s+at: is_cmdline_mode \(editor\/editor_node\.cpp:6811\)/g;
+    const rest = importing && all.includes('4.8.stable') ? all.replace(shutdown, '') : all;
+    if (p.status === 0 && !/ERROR:|SCRIPT ERROR/.test(rest)) return p.stdout;
+    if (importing && attempt === 0 && rest !== all && !/ERROR:|SCRIPT ERROR/.test(rest)) continue;
+    throw Error(all);
+  }
 }
 function replay(out, count) {
   godot(out, '--import');
@@ -54,4 +64,4 @@ function replayClosures(out) {
   if (active) throw Error('Incomplete closure execution');
   return result;
 }
-module.exports = { replay, replayClosures };
+module.exports = { godot, replay, replayClosures };

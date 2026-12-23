@@ -4,9 +4,16 @@ const { compile, writeProject } = require('./compiler');
 
 async function main() {
   const [input, out, ...options] = process.argv.slice(2);
-  if (!input || !out || options.some((x) => !['--ir', '--baseline'].includes(x)))
-    throw Error('Usage: tw2gd INPUT.sb3 NEW_DIRECTORY [--ir] [--baseline]');
-  const result = await compile(await fs.readFile(input), { simplify: !options.includes('--baseline') });
+  if (
+    !input ||
+    !out ||
+    options.some((x) => !['--ir', '--baseline', '--csharp-hotspots'].includes(x))
+  )
+    throw Error('Usage: tw2gd INPUT.sb3 NEW_DIRECTORY [--ir] [--baseline] [--csharp-hotspots]');
+  const result = await compile(await fs.readFile(input), {
+    simplify: !options.includes('--baseline'),
+    csharpHotspots: options.includes('--csharp-hotspots'),
+  });
   const { ir } = result;
   if (options.includes('--ir')) result.files.set('tw-ir.json', JSON.stringify(ir, null, 2) + '\n');
   if (ir.errors.length) {

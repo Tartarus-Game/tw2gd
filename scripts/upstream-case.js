@@ -1,0 +1,150 @@
+// Use the exact upstream fixture set bundled by the locked TW dependency.
+// Static audit never executes test projects; selected assertion fixtures use
+// original SAY/plan/end results, matching TurboWarp's integration-test protocol.
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { prepare, emit, writeProject } = require('../src/compiler');
+const { load } = require('../src/frontend');
+const { godot } = require('../src/lab/godot');
+const Thread = require('scratch-vm/src/engine/thread');
+const root = path.dirname(require.resolve('scratch-vm/package.json'));
+const fixtures = path.join(root, 'test', 'fixtures');
+const execute = path.join(fixtures, 'execute');
+const runFiles = new Set([
+  'tw-comparison-matrix-inline.sb3',
+  'tw-comparison-matrix-runtime.sb3',
+  'tw-list-search-and-get.sb3',
+  'tw-repeat-analysis-doesnt-reanalyze.sb3',
+  'tw-safe-procedure-argument-casting.sb3',
+  'tw-repeat-until-false-item-from-list.sb3',
+  'tw-mod-constant-divisor.sb3',
+  'tw-unsafe-equals.sb3',
+  'tw-true-equals-1.sb3',
+  'forkphorus-and-or-not-cast-to-boolean.sb3',
+]);
+
+async function original(file) {
+  if (!runFiles.has(path.basename(file)) || path.dirname(file) !== execute)
+    throw Error('Not a reviewed upstream test');
+  const { vm, data } = await load(await fs.readFile(file));
+  const rt = vm.runtime;
+  const messages = [];
+  try {
+    if (data.extensions.length) throw Error('Unexpected extension in upstream assertion fixture');
+    rt.on('SAY', (_t, _kind, message) => messages.push(String(message)));
+    vm.greenFlag();
+    const active = rt.threads.slice();
+    if (!active.every((t) => t.isCompiled)) throw Error('TW compiled oracle unavailable');
+    for (let frame = 0; frame < 120; frame++) {
+      rt.currentMSecs = Math.round((frame * 1000) / 30);
+      for (const thread of active)
+        if (thread.status !== Thread.STATUS_DONE) rt.sequencer.stepThread(thread);
+      if (messages.includes('end')) break;
+    }
+    process.stdout.write('\nTW2GD_REFERENCE ' + JSON.stringify(messages) + '\n');
+  } finally {
+    vm.quit();
+  }
+}
+
+async function run(out) {
+  await fs.mkdir(path.dirname(out), { recursive: true });
+  await fs.mkdir(out);
+  const report = [];
+  const files = (await fs.readdir(execute))
+    .filter((f) => f.endsWith('.sb3'))
+    .map((f) => path.join(execute, f));
+  files.push(path.join(fixtures, 'load-extensions/confirm-load/pen-dolphin-3d.sb3'));
+  for (const file of files) {
+    const row = { fixture: path.relative(fixtures, file) };
+    report.push(row);
+    try {
+      const buffer = await fs.readFile(file);
+      const prepared = await prepare(buffer);
+      row.targets = prepared.ir.targets.length;
+      row.procedures = prepared.ir.targets.reduce((n, t) => n + t.procedures.length, 0);
+      const result = await emit(prepared, { csharpHotspots: true });
+      if (result.ir.errors.length) {
+        row.status = 'unsupported';
+        row.opcodes = [...new Set(result.ir.errors.map((e) => e.opcode))];
+        continue;
+      }
+      row.status = 'codegen';
+      if (!runFiles.has(path.basename(file))) continue;
+      const dir = path.join(out, path.basename(file, '.sb3'));
+      await writeProject(dir, result);
+      const p = spawnSync(process.execPath, [__filename, '--reference', file], {
+        encoding: 'utf8',
+        timeout: 15000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      if (p.error) throw p.error;
+      if (p.status) throw Error(p.stderr);
+      const ref = p.stdout.split('\n').find((l) => l.startsWith('TW2GD_REFERENCE '));
+      if (!ref) throw Error('Missing oracle assertion sequence');
+      const expected = JSON.parse(ref.slice(16));
+      godot(dir, '--import');
+      const actual = godot(dir, '--fixed-fps', '30', '--quit-after', '120', '--', '--trace-say')
+        .split('\n')
+        .filter((l) => l.startsWith('TW2GD_SAY '))
+        .map((l) => JSON.parse(l.slice(10)));
+      const end = expected.includes('end') && actual.includes('end');
+      const fail = expected.some((x) => /^fail\b/.test(x)) || actual.some((x) => /^fail\b/.test(x));
+      const mismatch = expected.findIndex((x, i) => x !== actual[i]);
+      row.assertions = expected.filter((x) => /^pass\b/.test(x)).length;
+      row.messages = expected.length;
+      row.status =
+        end && !fail && mismatch < 0 && expected.length === actual.length
+          ? 'assertion-match'
+          : 'mismatch';
+      if (row.status === 'mismatch')
+        row.firstDifference = {
+          index: mismatch,
+          expected: expected[mismatch],
+          actual: actual[mismatch],
+          expectedCount: expected.length,
+          actualCount: actual.length,
+          end,
+          fail,
+        };
+    } catch (err) {
+      row.status = 'error';
+      row.error =
+        err.message
+          .split('\n')
+          .filter((line) => /ERROR:|Error:|timeout/i.test(line))
+          .join('\n')
+          .slice(0, 1000) || err.message.slice(0, 1000);
+    } finally {
+      if (runFiles.has(path.basename(file)))
+        console.log(
+          row.fixture,
+          row.status,
+          row.assertions || '',
+          row.firstDifference || row.error || '',
+        );
+    }
+  }
+  const summary = {
+    total: report.length,
+    counts: Object.fromEntries(
+      [...new Set(report.map((x) => x.status))].map((s) => [
+        s,
+        report.filter((x) => x.status === s).length,
+      ]),
+    ),
+    report,
+  };
+  await fs.writeFile(path.join(out, 'report.json'), JSON.stringify(summary, null, 2) + '\n');
+  console.log(summary.counts);
+  return summary;
+}
+if (require.main === module) {
+  const operation =
+    process.argv[2] === '--reference' ? original(process.argv[3]) : run(process.argv[2]);
+  operation.catch((e) => {
+    console.error(e.message);
+    process.exitCode = 1;
+  });
+}

@@ -6,6 +6,13 @@ function literal(value) {
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return Number.isNaN(value) ? 'NAN' : value > 0 ? 'INF' : '-INF';
     if (Object.is(value, -0)) return '-0.0';
+    // Godot can parse long decimal tokens one ULP away from the Scratch JS
+    // double. Preserve the actual payload for high-magnitude numeric data.
+    if (Math.abs(value) >= 1e15) {
+      const bytes = Buffer.alloc(8);
+      bytes.writeDoubleLE(value);
+      return `exact_float("${bytes.toString('hex')}")`;
+    }
     return /[.e]/.test(String(value)) ? String(value) : value + '.0';
   }
   if (typeof value === 'boolean' || typeof value === 'string') return quote(value);
@@ -34,7 +41,7 @@ function bindings(target) {
   return new Map(target.vars.map((v) => [v.id, name(v.type === 'list' ? 'list_' : 'v_', v.name)]));
 }
 
-function actor(t, locals, globals, errors, profile, probe = false) {
+function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map()) {
   const lines = ['extends "res://actor.gd"', ''];
   const name = symbols();
   const procs = new Map(t.procedures.map((p) => [p.variant, { ...p, fn: name('proc_', p.name) }]));
@@ -96,7 +103,7 @@ function actor(t, locals, globals, errors, profile, probe = false) {
       case 'op.random':
         return `scratch_random(${expr(a.low)}, ${expr(a.high)}, ${a.useInts}, ${a.useFloats})`;
       case 'op.mod':
-        return `fposmod(${expr(a.left)}, ${expr(a.right)})`;
+        return `scratch_mod(${expr(a.left)}, ${expr(a.right)})`;
       case 'op.not':
         return `(not (${expr(a.operand)}))`;
       case 'op.length':
@@ -408,6 +415,24 @@ function actor(t, locals, globals, errors, profile, probe = false) {
           ')',
       );
     if (probe && s.variant) capture('enter');
+    const kernel = kernels.get(s.variant);
+    if (kernel) {
+      const address = (slot) =>
+        slot.field
+          ? { x: 'scratch_x', y: 'scratch_y', direction: 'heading' }[slot.field]
+          : ref(slot.variable);
+      lines.push(
+        `    var _hot_result: Array = clock.hot_kernels.Execute(${kernel.id}, [${kernel.slots.map(address).join(', ')}], [${params.join(', ')}])`,
+        `    if _hot_result.size() == ${kernel.writes.length}:`,
+        ...kernel.writes.map((slot, i) => `        ${address(slot)} = _hot_result[${i}]`),
+        '        clock.hot_hits += 1',
+      );
+      if (probe) {
+        capture('exit');
+        lines[lines.length - 1] = '    ' + lines[lines.length - 1];
+      }
+      lines.push('        return', '    clock.hot_fallbacks += 1');
+    }
     stack(s.body);
     if (probe) capture(s.variant ? 'exit' : 'done');
   }

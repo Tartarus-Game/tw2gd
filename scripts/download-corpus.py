@@ -9,6 +9,11 @@ import urllib.request
 import zipfile
 
 IDS = [10015857, 11641125, 11829803, 10015059, 10128515]
+COMMUNITY = {
+    1446246353: "baokhoih", 1453184894: "JEAH_129", 1446079301: "malayalam_kid25",
+    1446081290: "TheTiger-16", 1448136090: "987654321DJ",
+    435842045: "diggerboy12", 278529014: "colinmacc", 302336756: "AlphaZ3ro",
+}
 
 
 def download(url):
@@ -19,7 +24,7 @@ def download(url):
 
 def project(project_id, directory):
     meta = json.loads(download(f"https://api.scratch.mit.edu/projects/{project_id}"))
-    if meta["author"]["username"].lower() != "scratchteam":
+    if meta["author"]["username"].lower() != COMMUNITY.get(project_id, "scratchteam").lower():
         raise ValueError(f"Unexpected owner for {project_id}")
     query = urllib.parse.urlencode({"token": meta["project_token"]})
     content = download(f"https://projects.scratch.mit.edu/{project_id}?{query}")
@@ -51,5 +56,5 @@ def project(project_id, directory):
 if __name__ == "__main__":
     output = pathlib.Path(sys.argv[1])
     output.mkdir(parents=True, exist_ok=False)
-    for identifier in IDS:
+    for identifier in (COMMUNITY if "--community" in sys.argv[2:] else IDS):
         project(identifier, output)

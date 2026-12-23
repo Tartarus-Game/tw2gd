@@ -19,6 +19,8 @@ godot --path build/demo
 
 ```sh
 node src/cli.js my-project.sb3 build/my-project --ir
+# 可选：只把符合静态约束的数值热点编译成 C#
+node src/cli.js my-project.sb3 build/my-hybrid --csharp-hotspots
 ```
 
 输出目录必须是新目录，防止覆盖手工修改。每个角色对应一个 Sprite2D 和一份脚本。舞台为第一个子节点，舞台变量由其他角色通过 `stage` 引用。造型放在 `art/` 下。
@@ -55,6 +57,10 @@ func proc_advance(arg_distance: float) -> void:
 | 尚未覆盖 | 广播、克隆、精确像素碰撞、部分事件和原生积木、完整调度与递归语义 |
 
 目前每次可让出的循环迭代对应一个逻辑时钟信号。TurboWarp 可能在一次屏幕刷新前执行多轮脚本，多个脚本的执行顺序、计时、屏幕边界限制、特殊数字、Unicode、列表特殊索引和造型渲染仍可能存在差异。云变量只保留本地值。转换成功并不保证行为完全一致。
+
+## C# 热点及复杂项目
+
+[实测 C# 热点后端、TurboWarp 上游 114 个测试工程和社区项目覆盖](docs/managed-and-complex-corpus.md)。
 
 ## 原生视觉及真实工程验证
 
