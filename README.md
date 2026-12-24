@@ -137,3 +137,5 @@ npm run coverage-corpus -- INPUT.sb3 corpus.json build/verified-corpus --budget=
 ```
 
 由已验证的输入种子出发，变异逻辑帧长度、按键保持、键盘脉冲或显式鼠标点击。只把带来新增执行位置且插桩/clean 轨迹一致的路径加入探索队列；若原版确实不同则隔离反例。原版匹配路径和只有原生回归的路径分别统计，不能混为行为一致性。见 [覆盖引导语料](docs/coverage-corpus.md)。
+
+持续扩展语料时加 `--cache=build/evidence --resume=上轮/report.json`。旧报告只提供输入；缓存必须通过源码、运行时、引擎、场景和完整原始观察记录重新验证。
