@@ -126,3 +126,14 @@ npm run entry-replay -- INPUT.sb3 scenarios.json build/auto --auto-proposals=12 
 实测时将 `--fixed-fps` 设置为源工程逻辑帧率。覆盖统计仅包含实际进入的生成入口与 IR 语句，不含 reporter、分支结果或所有输入路径。
 自动候选只能使用通过基线/原版对照的 tune 覆盖证据，最终 clean 工程不含计数器。
 见 [覆盖和原生算术实验](docs/coverage-probe.md)。
+
+
+## 覆盖引导的输入语料搜索
+
+```sh
+npm run coverage-corpus -- INPUT.sb3 corpus.json build/corpus --budget=8
+# 配置已有原版浏览器 oracle 后，对新增路径自动录制原版并对照
+npm run coverage-corpus -- INPUT.sb3 corpus.json build/verified-corpus --budget=8 --oracle
+```
+
+由已验证的输入种子出发，变异逻辑帧长度、按键保持、键盘脉冲或显式鼠标点击。只把带来新增执行位置且插桩/clean 轨迹一致的路径加入探索队列；若原版确实不同则隔离反例。原版匹配路径和只有原生回归的路径分别统计，不能混为行为一致性。见 [覆盖引导语料](docs/coverage-corpus.md)。

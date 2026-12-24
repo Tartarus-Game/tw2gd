@@ -14,7 +14,8 @@
     "demo": "node src/cli.js examples/demo.sb3 build/demo",
     "lab": "node src/lab/run.js",
     "entry-lab": "node src/lab/entry.js",
-    "entry-replay": "node src/lab/entry-replay.js"
+    "entry-replay": "node src/lab/entry-replay.js",
+    "coverage-corpus": "node src/lab/coverage-corpus.js"
   },
   "dependencies": {
     "@turbowarp/jszip": "^4.0.0",
