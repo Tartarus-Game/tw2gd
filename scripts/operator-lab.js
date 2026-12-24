@@ -6,11 +6,8 @@
 const fs=require('node:fs/promises'),path=require('node:path'),{spawnSync}=require('node:child_process');
 const {prepare,emit,writeProject}=require('../src/compiler');
 
-function runGodot(dir,args){
- const p=spawnSync(process.env.GODOT||'godot',['--headless','--path',dir,...args],{encoding:'utf8',timeout:240000,maxBuffer:128*1024*1024});
- if(p.error||p.status||/SCRIPT ERROR:|ERROR:/.test(p.stderr+p.stdout))throw Error((p.error?.message||p.stderr||p.stdout).slice(-2500));
- return p.stdout;
-}
+const {runGodot}=require('../src/lab/trajectory');
+
 function observations(log){
  return log.split('\n').filter(x=>x.startsWith('TW2GD_BEHAVIOR ')||x.startsWith('TW2GD_RNG ')).map(x=>JSON.parse(x.slice(x.indexOf(' ')+1)));
 }

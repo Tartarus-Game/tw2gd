@@ -31,3 +31,38 @@ node src/cli.js INPUT.sb3 REPRODUCED_DIR --entry-profile=NEW_DIR/selected-entry-
 - `trace.json` / `closures.json`: 原版记录与共享依赖分析提取出的过程实例。
 - `selected-entry-profile.json`: 完整源绑定局部覆盖，可直接输入普通 CLI。
 - `project/`: 通过独立 clean 回放的可编辑 Godot 工程。
+
+## 多场景 clean 轨迹（复杂工程）
+
+`npm run entry-replay -- INPUT.sb3 scenarios.json NEW_DIR --candidate=overlay.json` 与同步闭包实验分开：
+它允许普通编译器支持的并发工程、确定性键鼠、虚拟时钟及 RNG，但只验证完整 clean 轨迹，不声称已提取并发闭包。
+
+场景文件格式：
+
+```json
+{
+  "format": "tw2gd/replay-scenarios-1",
+  "source": "<SB3 SHA-256>",
+  "scenarios": [
+    {"id":"train","role":"tune","frames":240,"seed":123456789,"epochMs":1800000000000,"input":[[0,"key","down arrow",true],[30,"key","down arrow",false]],"reference":"train.jsonl"},
+    {"id":"holdout","role":"holdout","frames":270,"seed":987654321,"epochMs":1800000000000,"input":[],"reference":"holdout.jsonl"}
+  ]
+}
+```
+
+- 至少一个 tune 和一个不同逻辑输入/种子/时钟的 holdout；只增加帧数不算独立场景。输入按逻辑帧排序，键鼠事件使用现有原版/Godot oracle 格式。
+- 基线为**普通可读编译默认策略**。所有场景须通过基线检查。人工候选仅对 tune 场景比较，选择代码指标最优的通过者后才执行 holdout。留出验证失败退回已验证的默认基线，不拿失败的留出轨迹重新调参。
+- 原版参考可选，但没有参考的场景只报告 native-relative；不接受空、缺帧、重复或来源不匹配的原版记录。存在原版参考时逐帧状态按原有数值容差比较，RNG 顺序和值严格一致；候选与原生基线的观察序列严格相同。
+- 每个候选是完整源绑定的局部配置；导出所实际检查的工程。任何未在 holdout 验证的候选标为 tune-match，不冒充最终选中结果。
+
+原版参考由固定 renderer checkout 与 `scripts/build-browser-oracle.js` 生成浏览器 bundle。
+build 会检查 renderer commit 及工作区，保存 bundle 哈希；`scripts/browser-oracle.js` 完成所有请求帧后才输出 `.meta.json`，包括源哈希、输入哈希、种子、时钟、帧率、参考输出哈希等。
+这些字段用于防止误用旧轨迹，不是外部签名认证。使用本地二进制与可信 SB3；无原版 sidecar 的旧轨迹不能用作本模块的原版验证证据。
+
+### 实测
+
+- 同步 demo：21 个 step、62 个完整事件、20 个独立过程实例；预算 4 次实际验证，选中的局部组合使 `sMath` 调用由 4 降至 3，所有 probe、closure、clean 回放一致。人为破坏最终参考状态后，基线拒绝并输出反例。
+- Dusttrust：固定原版 renderer/VM，通过真实软件 WebGL 录制两组不同键盘输入及不同随机种子（240 帧 tune、270 帧 holdout）。两组原版分别有 10,595 和 12,366 次 RNG 调用。默认 Godot 基线及一个人工选定的局部算术策略均与这两组原版状态一致（沿用数值容差），候选与 Godot 基线的完整观察序列精确相等。
+- 选中的局部策略将整个案例的 `sMath` 调用点由 6,872 减至 6,871，静态代码字符数由 525,576 减至 525,568。仅为端到端选择流程的实测，不是显著性能提升；未记录该单个过程的实际调用覆盖，也不代表全战斗、像素或音频一致。
+
+案例资产和原版轨迹留在本地测试区，不进入开发分支。
