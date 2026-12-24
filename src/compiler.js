@@ -14,6 +14,7 @@ const { stateTypes } = require('./analysis');
 const { analyzeEffects } = require('./ir-effects');
 const { entryProfiles } = require('./entry-profiles');
 const { controlFlow } = require('./control-flow');
+const { planCoverage,coverageRuntime } = require('./coverage');
 const { resolveReadability } = require('./readability');
 const { actor, assetSource, bindings, symbols } = require('./backend');
 
@@ -41,6 +42,9 @@ async function emit(source, options = {}) {
   const ir = { ...source.ir, errors: [...source.ir.errors] };
   const files = new Map();
   const targets = ir.targets.slice().sort((a, b) => Number(b.stage) - Number(a.stage));
+  if(options.coverageProbe&&(options.csharpHotspots||options.probe||operators.mode==='probe'||operators.functionMode==='probe'))
+    throw Error('Coverage probe must be isolated from closure, operator and managed probes');
+  const coverage=options.coverageProbe&&!ir.errors.length?planCoverage(targets,source.sourceHash):null;
   const types = stateTypes(targets);
   const perEntry = entryProfiles(targets,source.sourceHash,profile,readability,options.entryProfile);
   const reserved = new Set([...((await fs.readFile(path.join(__dirname,'../runtime/actor.gd'),'utf8')).matchAll(/^(?:static )?(?:func|var|const) (\w+)/gm))].map(m=>m[1]));
@@ -134,6 +138,7 @@ async function emit(source, options = {}) {
       broadcasts,
       inputs,
       perEntry.byTarget.get(t.name),
+      coverage?.byTarget.get(t.name),
     );
     if(readability.sourceMap||operators.enabled)sourceMap.actors.push(metadata);
     files.set(stem + '.gd', script);
@@ -241,6 +246,13 @@ async function emit(source, options = {}) {
           ),
       );
     }
+  }
+  if(coverage){
+    coverage.verify();
+    const runtime=coverageRuntime(files.get('main.gd').toString(),scheduled?files.get('scheduler.gd').toString():null,coverage.manifest.sites.length);
+    files.set('main.gd',runtime.main);
+    if(scheduled)files.set('scheduler.gd',runtime.scheduler);
+    files.set('coverage-sites.json',JSON.stringify(coverage.manifest,null,2)+'\n');
   }
   return { ir, files };
 }

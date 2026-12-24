@@ -112,3 +112,17 @@ node src/cli.js examples/demo.sb3 build/reproduce --entry-profile=build/entry-se
 每个可选候选必须通过原版完整探针轨迹、独立过程回放和实际无探针输出的状态回放；
 未验证、结果不一致或预算耗尽的候选不会被选中。见 [过程级搜索契约](docs/entry-lab.md)。
 现有同步确定性实验的边界尚未拓展到并发和任意外部副作用。
+
+
+## 实际执行覆盖与复杂工程候选搜索
+
+```sh
+node src/cli.js INPUT.sb3 build/coverage --coverage-probe
+godot --headless --path build/coverage --import
+godot --headless --path build/coverage --fixed-fps 30 --quit-after 61 -- --trace-behavior --trace-rng --coverage-frames=60
+npm run entry-replay -- INPUT.sb3 scenarios.json build/auto --auto-proposals=12 --auto-candidates=2
+```
+
+实测时将 `--fixed-fps` 设置为源工程逻辑帧率。覆盖统计仅包含实际进入的生成入口与 IR 语句，不含 reporter、分支结果或所有输入路径。
+自动候选只能使用通过基线/原版对照的 tune 覆盖证据，最终 clean 工程不含计数器。
+见 [覆盖和原生算术实验](docs/coverage-probe.md)。

@@ -4,6 +4,7 @@ const {entryProfiles}=require('../entry-profiles');
 const {resolveReadability}=require('../readability');
 const {resolveProfile}=require('../profiles');
 const {score,better,projectDigest}=require('./entry-search');
+const {parseCoverage,mergeCounts,summarizeCoverage,autoOverlays}=require('./coverage-analysis');
 const {sha256,inputHash,runGodot,parseTrajectory,readReference,compareOriginal,compareNative}=require('./trajectory');
 
 function scenariosFor(raw,source){
@@ -38,13 +39,16 @@ function fullOverlay(source,raw){
   return {format:'tw2gd/entry-profile-1',source:source.sourceHash,entries:Object.fromEntries(manifest.entries.map(e=>[e.id,e.settings]))};
 }
 
-async function run(buffer,out,raw,{candidates=[],referenceDir=process.cwd()}={}){
+async function run(buffer,out,raw,{candidates=[],referenceDir=process.cwd(),coverage=false,autoProposals=0,autoCandidates=3}={}){
+  if(!Number.isInteger(autoProposals)||autoProposals<0||autoProposals>24||!Number.isInteger(autoCandidates)||autoCandidates<1||autoCandidates>6)
+    throw Error('auto-proposals must be 0–24 and auto-candidates 1–6');
   if(!Array.isArray(candidates)||candidates.length>16)throw Error('Expected at most 16 candidate profiles');
   const source=await prepare(buffer), scenarios=scenariosFor(raw,source.sourceHash);
   if(!scenarios.some(s=>s.role==='tune')||!scenarios.some(s=>s.role==='holdout'))
     throw Error('Require distinct tune and holdout scenarios');
   const fps=source.ir.config.framerate;
   const overlays=[fullOverlay(source),...candidates.map(c=>fullOverlay(source,c))];
+  const origins=['baseline',...candidates.map(()=> 'manual')];
   const reference=new Map();
   for(const s of scenarios)if(s.reference){
     const file=path.resolve(referenceDir,s.reference);
@@ -55,17 +59,18 @@ async function run(buffer,out,raw,{candidates=[],referenceDir=process.cwd()}={})
   const save=(name,data)=>fs.writeFile(path.join(out,name),JSON.stringify(data,null,2)+'\n',{flag:'wx'});
   const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'tw2gd-entry-replay-'));
   const rows=[],baseline=new Map(),seen=new Map(),inputFiles=new Map();
-  let selected=null,chosen=null,baselineProject=null;
+  let selected=null,chosen=null,baselineProject=null,coverageReport=null,autoReport=null;
   try{
     for(const s of scenarios){
       const file=path.join(tmp,'input-'+s.id+'.json');
       await fs.writeFile(file,JSON.stringify(s.input));inputFiles.set(s.id,file);
     }
-    const execute=(dir,s)=>{
+    const launch=(dir,s,extra=[])=>{
       const args=['--fixed-fps',String(fps),'--quit-after',String(s.frames+1),'--',
-        '--rng-seed='+s.seed,'--clock-epoch-ms='+s.epochMs,'--trace-rng','--trace-behavior','--render-semantics','--replay-input='+inputFiles.get(s.id)];
-      return parseTrajectory(runGodot(dir,args),s.frames);
+        '--rng-seed='+s.seed,'--clock-epoch-ms='+s.epochMs,'--trace-rng','--trace-behavior','--render-semantics','--replay-input='+inputFiles.get(s.id),...extra];
+      return runGodot(dir,args);
     };
+    const execute=(dir,s)=>parseTrajectory(launch(dir,s),s.frames);
     const check=async(row,dir,s,isBaseline)=>{
       const actual=execute(dir,s),original=reference.get(s.id);
       let diff=isBaseline?null:compareNative(baseline.get(s.id),actual);
@@ -82,7 +87,7 @@ async function run(buffer,out,raw,{candidates=[],referenceDir=process.cwd()}={})
     };
     for(const [i,overlay] of overlays.entries()){
       if(i&&(!chosen||rows[0].status!=='match'))break;
-      const row={name:i?'candidate-'+i:'baseline',overlay,checks:[],status:'error'};rows.push(row);
+      const row={name:i?'candidate-'+i:'baseline',origin:origins[i],overlay,checks:[],status:'error'};rows.push(row);
       try{
         const project=await emit(source,{entryProfile:overlay,readability:true});
         if(project.ir.errors.length)throw Error(JSON.stringify(project.ir.errors));
@@ -96,6 +101,45 @@ async function run(buffer,out,raw,{candidates=[],referenceDir=process.cwd()}={})
         row.status=ok?(i?'tune-match':'match'):'mismatch';
         if(!i&&ok)baselineProject=project;
         if(ok&&(!chosen||better(row.score,chosen.row.score)))chosen={row,project,dir};
+        if(!i&&ok&&(coverage||autoProposals)){
+          coverageReport={status:'error',scenarios:[]};
+          try {
+            const instrumented=await emit(source,{entryProfile:overlay,readability:true,coverageProbe:true});
+            if(instrumented.ir.errors.length)throw Error(JSON.stringify(instrumented.ir.errors));
+            const manifest=JSON.parse(instrumented.files.get('coverage-sites.json'));
+            if(manifest.source!==source.sourceHash)throw Error('Coverage manifest source mismatch');
+            const probeDir=path.join(tmp,'coverage');await writeProject(probeDir,instrumented);runGodot(probeDir,['--import']);
+            const counts=[];
+            for(const s of scenarios.filter(x=>x.role==='tune')){
+              const log=launch(probeDir,s,['--coverage-frames='+s.frames]),actual=parseTrajectory(log,s.frames);
+              const nativeDiff=compareNative(baseline.get(s.id),actual),originalChecked=!nativeDiff&&reference.has(s.id);
+              const diff=nativeDiff||(originalChecked?compareOriginal(reference.get(s.id),actual):null);
+              coverageReport.scenarios.push({id:s.id,frames:s.frames,match:!diff,originalChecked});
+              if(diff){
+                coverageReport.status='mismatch';
+                await save('counterexample-coverage-'+s.id+'.json',{source:source.sourceHash,scenario:s.id,...diff});
+                break;
+              }
+              counts.push(parseCoverage(log,s.frames,manifest));
+            }
+            if(coverageReport.status!=='mismatch'){
+              const total=mergeCounts(counts,manifest);
+              coverageReport.status='match';coverageReport.summary=summarizeCoverage(manifest,total);
+              await save('coverage-sites.json',manifest);
+              await save('coverage-counts.json',{format:'tw2gd/coverage-counts-1',source:source.sourceHash,
+                scenarios:coverageReport.scenarios.map((s,i)=>({...s,counts:counts[i]})),total});
+              if(autoProposals){
+                const plan=await autoOverlays(source,manifest,total,overlay,project,{maxProposals:autoProposals,maxCandidates:autoCandidates});
+                autoReport={ranked:plan.ranked,planned:plan.planned,considered:plan.considered,forwarded:plan.overlays.length};
+                for(const candidate of plan.overlays){overlays.push(candidate);origins.push('coverage-ranked');}
+              }
+            }
+          }catch(err){
+            const message=String(err.message).slice(0,4000);
+            if(coverageReport.status==='match')autoReport={status:'error',message};
+            else coverageReport.message=message;
+          }
+        }
       }catch(err){row.status='error';row.message=String(err.message).slice(0,4000);}
     }
     if(chosen&&rows[0].status==='match'){
@@ -117,7 +161,7 @@ async function run(buffer,out,raw,{candidates=[],referenceDir=process.cwd()}={})
   const verifiedOriginal=selected?.row.checks.filter(c=>c.originalMatch===true).length??0;
   const report={format:'tw2gd/entry-replay-report-1',source:source.sourceHash,scenarios:scenarios.map(s=>({
     id:s.id,role:s.role,frames:s.frames,seed:s.seed,epochMs:s.epochMs,input:inputHash(s.input),hasOriginal:reference.has(s.id)})),
-    results:rows,selected:selected?.row.name??null,
+    results:rows,selected:selected?.row.name??null,coverage:coverageReport,auto:autoReport,
     originalReferences:reference.size,verifiedOriginal,
     originalCoverage:verifiedOriginal===scenarios.length?'all-scenarios':verifiedOriginal?'partial-scenarios':selected?'native-relative-only':'not-verified',
     selectionReason:selected?.row.name==='baseline'&&chosen?.row.name!=='baseline'?'holdout-rejected-candidate':selected?'best-matching-score':'baseline-failed',
@@ -130,11 +174,13 @@ async function run(buffer,out,raw,{candidates=[],referenceDir=process.cwd()}={})
 }
 async function main(){
   const [file,manifest,out,...args]=process.argv.slice(2);
-  if(!file||!manifest||!out||args.some(a=>!a.startsWith('--candidate=')))
-    throw Error('Usage: npm run entry-replay -- INPUT.sb3 scenarios.json NEW_DIR [--candidate=overlay.json]');
+  if(!file||!manifest||!out||args.some(a=>a!=='--coverage'&&!/^--(?:candidate|auto-proposals|auto-candidates)=/.test(a)))
+    throw Error('Usage: npm run entry-replay -- INPUT.sb3 scenarios.json NEW_DIR [--candidate=overlay.json] [--coverage] [--auto-proposals=12] [--auto-candidates=3]');
   const read=async p=>JSON.parse(await fs.readFile(p,'utf8'));
   const report=await run(await fs.readFile(file),out,await read(manifest),{
-    candidates:await Promise.all(args.map(a=>read(a.slice(12)))),referenceDir:path.dirname(path.resolve(manifest))});
+    candidates:await Promise.all(args.filter(a=>a.startsWith('--candidate=')).map(a=>read(a.slice(12)))),referenceDir:path.dirname(path.resolve(manifest)),
+    coverage:args.includes('--coverage'),autoProposals:Number(args.find(a=>a.startsWith('--auto-proposals='))?.slice('--auto-proposals='.length)||0),
+    autoCandidates:Number(args.find(a=>a.startsWith('--auto-candidates='))?.slice('--auto-candidates='.length)||3)});
   console.log('Selected:',report.selected,';',report.originalCoverage);
 }
 if(require.main===module)main().catch(err=>{console.error(err.message);process.exitCode=1;});

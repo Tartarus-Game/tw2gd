@@ -58,7 +58,7 @@ function bindings(target, aliases) {
   return new Map(target.vars.map((v) => [v.id, aliases?.variables.get(v.id) || name(v.type === 'list' ? 'list_' : 'v_', v.name)]));
 }
 
-function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map(), scheduled = false, readability = {}, metadata = {}, types = null, aliases = null, operators = {mode:'off',proven:new Set()}, broadcasts = null, inputs = null, entrySettings = new Map()) {
+function actor(t, locals, globals, errors, profile, probe = false, kernels = new Map(), scheduled = false, readability = {}, metadata = {}, types = null, aliases = null, operators = {mode:'off',proven:new Set()}, broadcasts = null, inputs = null, entrySettings = new Map(), coverage = null) {
   const lines = ['extends "res://actor.gd"', ''];
   const name = symbols();
   const operatorMap=operators.enabled?operatorSites(t):null;
@@ -256,7 +256,20 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
         const cast=x=>x.opcode==='cast.toNumber';
         const safe=x=>cast(x)||(x.type && (x.type&~InputType.NUMBER)===0);
         if((cast(a.left)||cast(a.right)) && safe(a.left) && safe(a.right)) {
-          const operand=x=>expr(cast(x)?x.inputs.target:x);
+          const raw=x=>cast(x)?x.inputs.target:x;
+          // Optional native arithmetic for operands already proved to be
+          // non-NaN floats by the existing signature/state analysis. Do not
+          // strip unknown casts or override a human operator-trial decision.
+          const provenFloat=x=>{
+            if(x.opcode==='constant')return typeof x.inputs.value==='number'&&!Number.isNaN(x.inputs.value);
+            if(x.opcode==='procedures.argument')return numericArg(owner.variant,x.inputs.index);
+            if(x.opcode==='var.get')return readability.typedState&&types?.stable(t,x.inputs.variable);
+            return false;
+          };
+          if(operators.mode==='off'&&bodyOption('nativeTypedArithmetic')&&provenFloat(raw(a.left))&&provenFloat(raw(a.right))&&
+             !(op==='op.divide'&&raw(a.right).opcode==='constant'&&raw(a.right).inputs.value===0))
+            return `(${expr(raw(a.left))} ${infix[op]} ${expr(raw(a.right))})`;
+          const operand=x=>expr(raw(x));
           return `${helper}(${operand(a.left)}, ${operand(a.right)})`;
         }
       }
@@ -433,6 +446,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       const mapped = provenance?.begin(b, lines.length + 1);
       const block = readability.sourceMap && current != null ? {id:current,owner:owner.variant||owner.id,line:lines.length+1} : null;
       if (block) metadata.blocks.push(block);
+      if (coverage) emit('clock.coverage_hit('+coverage.statement(b)+')');
       const a = b.inputs;
       switch (b.opcode) {
         case 'control.if':
@@ -892,6 +906,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
       '',
       `func ${fn}(${[...(context(s.variant)?['_ctx']:[]),...params.map((p, i) => p + (numericArg(s.variant,i) ? ': float' : ': Variant'))].join(', ')}) -> ${s.variant && !commands.has(s.variant) ? 'Variant' : 'void'}:`,
     );
+    if (coverage) lines.push('    clock.coverage_hit('+coverage.entry(s)+')');
     const capture = (kind) =>
       lines.push(
         '    clock.capture(' +
@@ -946,6 +961,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels = new
     for(const [site,fn,condition,predicate] of edgeHats){
       const mapped = provenance?.begin(predicate, lines.length + 1);
       lines.push(`    if not clock.is_site_active(self,${quote(site)}):`,
+        ...(coverage?['        clock.coverage_hit('+coverage.statement(predicate)+')']:[]),
         `        var rising: bool = ${condition}`,
         `        if rising and not edge_states.get(${quote(site)},false):`,
         '            '+callHat(site,fn,false),

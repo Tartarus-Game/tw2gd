@@ -8,9 +8,9 @@ async function main() {
   if (
     !input ||
     !out ||
-    options.some((x) => !['--ir', '--baseline', '--csharp-hotspots','--compact','--readable','--allow-reviewed-deviations'].includes(x) && !/^--(?:no-)?readable-|^--readability=|^--names=|^--operators=|^--functions=|^--operator-profile=|^--review-decisions=|^--entry-profile=/.test(x))
+    options.some((x) => !['--ir', '--baseline', '--csharp-hotspots','--compact','--readable','--allow-reviewed-deviations','--coverage-probe'].includes(x) && !/^--(?:no-)?readable-|^--readability=|^--names=|^--operators=|^--functions=|^--operator-profile=|^--review-decisions=|^--entry-profile=/.test(x))
   )
-    throw Error('Usage: tw2gd INPUT.sb3 NEW_DIRECTORY [--ir] [--baseline] [--csharp-hotspots] [--compact|--readable|--readability='+keys.join(',')+'] [--[no-]readable-KEY] [--names=ALIAS.json] [--operators=off|probe|guarded|trial] [--functions=off|probe|guarded|trial] [--operator-profile=REPORT.json] [--review-decisions=DECISIONS.json] [--allow-reviewed-deviations] [--entry-profile=FILE.json]');
+    throw Error('Usage: tw2gd INPUT.sb3 NEW_DIRECTORY [--ir] [--baseline] [--csharp-hotspots] [--compact|--readable|--readability='+keys.join(',')+'] [--[no-]readable-KEY] [--names=ALIAS.json] [--operators=off|probe|guarded|trial] [--functions=off|probe|guarded|trial] [--operator-profile=REPORT.json] [--review-decisions=DECISIONS.json] [--allow-reviewed-deviations] [--entry-profile=FILE.json] [--coverage-probe]');
   const aliases=options.find(x=>x.startsWith('--names='));
   const operators=options.find(x=>x.startsWith('--operators='));
   const functions=options.find(x=>x.startsWith('--functions='));
@@ -27,6 +27,7 @@ async function main() {
     operatorProfile:operatorProfile?JSON.parse(await fs.readFile(operatorProfile.slice(19),'utf8')):undefined,
     names:aliases?JSON.parse(await fs.readFile(aliases.slice(8),'utf8')):undefined,
     csharpHotspots: options.includes('--csharp-hotspots'),
+    coverageProbe:options.includes('--coverage-probe'),
     entryProfile: entryProfile?JSON.parse(await fs.readFile(entryProfile.slice('--entry-profile='.length),'utf8')):undefined,
   });
   const { ir } = result;

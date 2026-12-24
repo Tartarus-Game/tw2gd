@@ -1,7 +1,7 @@
 // Source-bound per-entry overlays. Body choices may vary independently;
 // ABI-wide scheduling, naming, assets, and formatting remain project-level.
 // A signature choice belongs to the callee, not to its caller.
-const bodyKeys = ['literalRepeat','foldDegrees','collapseCasts','arithmeticHelpers','mathHelpers'];
+const bodyKeys = ['literalRepeat','foldDegrees','collapseCasts','arithmeticHelpers','mathHelpers','nativeTypedArithmetic'];
 const signatureKeys = ['numericParameters','numericArguments'];
 const keys = [...bodyKeys,...signatureKeys];
 const entryId = (target,kind,owner) => JSON.stringify([target,kind,owner]);

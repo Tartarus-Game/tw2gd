@@ -60,7 +60,7 @@ node scripts/locate-source.js build/readable actor_arrow.gd 16
 }
 ```
 
-五种过程体选项可以局部配置：`literalRepeat`、`foldDegrees`、`collapseCasts`、`arithmeticHelpers`、`mathHelpers`。
+六种过程体选项可以局部配置：`literalRepeat`、`foldDegrees`、`collapseCasts`、`arithmeticHelpers`、`mathHelpers`、`nativeTypedArithmetic`（默认关闭）。
 两种数值签名选项按**被调用过程**配置，所有调用点共享同一签名分析，开启仍需要静态证明。Probe 构建仍保留原始参数观测语义。
 资产、调度、命名、统一格式及全局类型布局不会被某个局部选项隐式改变。拒绝旧 SB3、未知目标和不支持的局部开关。自动搜索尚未使用该接口；当前仍须独立差分验证选择的组合。
 
