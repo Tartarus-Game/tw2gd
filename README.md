@@ -99,3 +99,16 @@ npm run lab -- examples/demo.sb3 build/replay build/lab/trace.json
 每个候选先通过完整轨迹，再逐个验证原始过程调用：从 TW IR 静态提取可能读写的角色坐标、变量和列表，合并被调用过程的依赖；从调用前轨迹恢复这些字段（其余字段恢复项目初始值），不执行绿旗脚本，直接调用转换后的 GDScript 过程。嵌套调用的边界和结果也逐事件比较。随机列表索引、可能为随机的动态索引及其他未建模副作用暂时拒绝。方向在此契约中不可修改，从项目初始状态取得。该机制不是对所有输入的形式化证明，也不独立提取可部署函数；探针及回放入口不会进入普通工程。
 
 当前只对通过完整轨迹和独立用例的候选比较角色脚本大小，未测量性能。参数搜索范围与后续计划见[架构说明](docs/architecture.md)。
+
+
+## 过程级验证与自动搜索（实验）
+
+```sh
+npm run entry-lab -- examples/demo.sb3 build/entry-search --budget=8
+node src/cli.js examples/demo.sb3 build/reproduce --entry-profile=build/entry-search/selected-entry-profile.json
+```
+
+新增的入口级搜索保持可读的工程布局，以同一份 TW IR 为源。
+每个可选候选必须通过原版完整探针轨迹、独立过程回放和实际无探针输出的状态回放；
+未验证、结果不一致或预算耗尽的候选不会被选中。见 [过程级搜索契约](docs/entry-lab.md)。
+现有同步确定性实验的边界尚未拓展到并发和任意外部副作用。

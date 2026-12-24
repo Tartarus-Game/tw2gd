@@ -12,7 +12,8 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "demo": "node src/cli.js examples/demo.sb3 build/demo",
-    "lab": "node src/lab/run.js"
+    "lab": "node src/lab/run.js",
+    "entry-lab": "node src/lab/entry.js"
   },
   "dependencies": {
     "@turbowarp/jszip": "^4.0.0",
