@@ -14,7 +14,8 @@ const assets = path.join(output, 'assets');
 async function runtimeModule(): Promise<string> {
   const files: Record<string, string> = {};
   async function walk(directory: string, prefix: string): Promise<void> {
-    const entries = await fs.readdir(directory, {withFileTypes: true});
+    const entries = (await fs.readdir(directory, {withFileTypes: true}))
+      .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     for (const entry of entries) {
       const absolute = path.join(directory, entry.name);
       const name = prefix + '/' + entry.name;
@@ -25,7 +26,9 @@ async function runtimeModule(): Promise<string> {
         // future binary runtime asset.
         const bytes = await fs.readFile(absolute);
         if (bytes.includes(0)) throw Error('Binary runtime file needs a browser loader: ' + name);
-        files[name] = bytes.toString('utf8');
+        // The repository uses LF. Normalize working-tree CRLF as well so local
+        // Windows builds and Linux CI embed byte-identical runtime sources.
+        files[name] = bytes.toString('utf8').replace(/\r\n?/g, '\n');
       }
     }
   }
