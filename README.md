@@ -1,6 +1,6 @@
 # tw2gd
 
-**English** | [简体中文](README.zh-CN.md)
+**English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
 Compile Scratch 3 `.sb3` projects into editable Godot 4 scenes and GDScript using **TurboWarp IR**. This is an experimental implementation of a subset of native Scratch blocks. Generated projects can run without Node.js or the Scratch VM.
 
