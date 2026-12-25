@@ -1,0 +1,52 @@
+import {resolveReadability} from '../src/readability.ts';
+
+export type OperatorMode = 'off' | 'probe' | 'guarded' | 'trial';
+export type FunctionMode = OperatorMode | 'inherit';
+
+/** Public browser counterparts of the Node CLI's compilation options. */
+export type BrowserCompileOptions = {
+  simplify?: boolean;
+  profile?: {numericParameters?: boolean; literalRepeat?: boolean};
+  sourceBound?: boolean;
+  vsync?: boolean;
+  readability?: false | Record<string, boolean>;
+  /** @deprecated Use readability: false. Kept for older embedding callers. */
+  compact?: boolean;
+  sparseTextures?: boolean;
+  trimTextures?: number;
+  lift?: 'off' | 'bones';
+  collision?: 'off' | 'analytic';
+  csharpHotspots?: boolean;
+  coverageProbe?: boolean;
+  includeIr?: boolean;
+  operatorMode?: OperatorMode;
+  functionMode?: FunctionMode;
+  operatorProfile?: Record<string, any>;
+  operatorDecisions?: Record<string, any>;
+  allowReviewedDeviations?: boolean;
+  names?: Record<string, any>;
+  entryProfile?: Record<string, any>;
+  zipLevel?: number;
+};
+
+export const readabilityOptions = [
+  {key: 'splitAssets', label: '独立资产数据', hint: '将造型和声音元数据拆成独立资源或脚本'},
+  {key: 'formatData', label: '格式化数据', hint: '美化生成的数据与列表字面量'},
+  {key: 'wrapExpressions', label: '自动换行表达式', hint: '在合法分组分隔符处折行长表达式'},
+  {key: 'sourceMap', label: '生成 Source Map', hint: '写入 source-map.json，便于定位源积木'},
+  {key: 'contextFreeProcedures', label: '上下文无关过程', hint: '减少过程对调用上下文的依赖'},
+  {key: 'mathHelpers', label: '数学辅助函数', hint: '提取可复用的 Scratch 数学辅助函数'},
+  {key: 'typedState', label: '类型化状态', hint: '为已证明的状态使用更具体的 GDScript 类型'},
+  {key: 'commandProcedures', label: '命令式过程', hint: '使用命令式过程生成布局'},
+  {key: 'collapseCasts', label: '折叠类型转换', hint: '消除可证明多余的数值与布尔转换'},
+  {key: 'arithmeticHelpers', label: '算术辅助函数', hint: '提取可复用的算术兼容函数'},
+  {key: 'numericArguments', label: '数值过程参数', hint: '对类型证明成立的参数使用 float'},
+  {key: 'foldDegrees', label: '折叠角度常量', hint: '在编译时折叠可证明的角度计算'},
+  {key: 'sMathClass', label: 'sMath 命名空间', hint: '将兼容数学函数放入 sMath 命名空间'},
+  {key: 'signalBroadcasts', label: '原生广播信号', hint: '为并发工程生成原生 Godot 信号总线'},
+  {key: 'nativeInputMap', label: '原生 InputMap', hint: '生成 Godot 输入动作与按键映射'},
+  {key: 'nativeAssetResources', label: '原生资产资源', hint: '生成编辑器可见的 .tres 资源'},
+  {key: 'nativeTypedArithmetic', label: '原生类型化算术', hint: '实验性原生算术；默认关闭，需逐项验证'},
+] as const;
+
+export const defaultReadability: Record<string, boolean> = resolveReadability(undefined);

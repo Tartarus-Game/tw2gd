@@ -35,6 +35,28 @@ node src/cli.ts my-project.sb3 build/my-trim --trim-textures
 - `--source-bound` 显式选择保留原始 IR 身份的兼容生成路径；`--entry-profile` 和 `--coverage-probe` 会自动启用它。普通编译仍使用已验证的优化路径和 `tw2gd/source-map-1`，源绑定路径使用 `tw2gd/source-map-2`。
 - 未支持的脚本会产生非零退出码。各入口独立尝试生成 IR。存在诊断时，只有指定 `--ir` 才会写出诊断文件，不生成缺少逻辑的可运行工程。
 
+## 浏览器前端与 GitHub Pages
+
+浏览器前端直接复用 `src/compiler.ts` 的生产编译器，不是另一份 SB3 翻译实现。SB3 在本地 module Worker 中编译，生成的 Godot 工程在内存中打包为 ZIP；页面没有上传端点，CSP 的 `connect-src` 也禁止数据连接。JSON 高级配置同样只在本地读取，单文件限制为 4 MB。
+
+```sh
+pnpm typecheck:web
+pnpm test:web
+pnpm build:web          # 输出到被 Git 忽略的 build/web
+pnpm preview:web        # http://127.0.0.1:4173
+```
+
+进度条报告真实的解析、角色/GDScript 生成、运行时装配和 ZIP 压缩阶段。修改任何编译选项都会使旧下载失效，必须重新编译。除基础选项外，高级面板还提供：
+
+- 优化/基线预设，以及 `numericParameters`、`literalRepeat` 自定义组合；垂直同步、源码绑定、`tw-ir.json` 和 0–9 级 ZIP 压缩。
+- 全部 17 个 readability 开关，对应 CLI 的 `--readable-KEY` / `--no-readable-KEY`。
+- `--sparse-textures`、`--trim-textures`、`--lift`、`--collision`、`--csharp-hotspots` 和 `--coverage-probe`。
+- `--operators`、`--functions`、算子 Profile、人工复核 Decisions、`--allow-reviewed-deviations`，以及 `--names` 和 `--entry-profile` JSON 配置。
+
+实验选项与 CLI 使用相同的验证和兼容性限制，不兼容组合会显示错误且不提供下载。浏览器仍不调用 FFmpeg，MP4/AAC 音频需先转换为 WAV、MP3 或 Ogg。
+
+`.github/workflows/pages.yml` 在推送 `main` 或手动触发时安装依赖、检查 Node/Web 类型、运行 Web 测试并部署 `build/web`。仓库的 **Settings → Pages → Source** 应选择 **GitHub Actions**；部署后站点地址为 `https://tartarus-game.github.io/tw2gd/`。
+
 ## 从 SB3 到场景
 
 1. [前端](src/frontend.ts) 使用固定版本的 [TurboWarp scratch-vm](https://github.com/TurboWarp/scratch-vm/tree/1b700bf6530aa26466cf584ccba8069133bc53ab/src/compiler) 反序列化工程，逐入口执行 `IRGenerator.generate()`。自定义积木随调用依赖收集。保留优化前的结构化 IR、调用变体和让出标记。未引用的过程暂不导出。不会执行项目扩展或生成 JS 作为中间代码。

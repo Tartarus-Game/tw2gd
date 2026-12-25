@@ -24,19 +24,27 @@ import { specializeProcedures } from './specialize.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-async function prepare(buffer) {
+function reportProgress(options, phase, completed, total) {
+  if (typeof options.onProgress === 'function') options.onProgress({phase, completed, total});
+}
+
+async function prepare(buffer, options: Record<string, any> = {}) {
+  reportProgress(options, 'parse', 0, 2);
   const source = await load(buffer);
+  reportProgress(options, 'parse', 1, 2);
   let ir;
   try {
     ir = lower(source);
   } finally {
     source.vm.quit();
   }
-  return { ir, zip: source.zip, sourceHash:createHash("sha256").update(buffer).digest("hex") };
+  const sourceHash = createHash("sha256").update(buffer).digest("hex");
+  reportProgress(options, 'parse', 2, 2);
+  return { ir, zip: source.zip, sourceHash };
 }
 
 async function compile(buffer, options: Record<string, any> = {}) {
-  return emit(await prepare(buffer), options);
+  return emit(await prepare(buffer, options), options);
 }
 
 // Every candidate starts from the same TW trees. Diagnostics are local to one emission.
@@ -100,6 +108,7 @@ async function emit(source, options: Record<string, any> = {}) {
   // texture keeps its logical size for collision and bounds. Hoisted out of the
   // actor loop because it only depends on the compiler options.
   const packAlpha = options.trimTextures > 1 ? options.trimTextures : options.sparseTextures ? 1 : 0;
+  reportProgress(options, 'targets', 0, targets.length);
   for (const [i, t] of targets.entries()) {
     const stem = names('actor_', t.name);
     const actorDir = `actors/${stem}`;
@@ -119,7 +128,7 @@ async function emit(source, options: Record<string, any> = {}) {
         continue;
       }
       const file = `${actorDir}/assets/${j}.${ext}`;
-      const bytes=await entry.async('nodebuffer');
+      const bytes=Buffer.from(await entry.async('uint8array'));
       files.set(file, bytes);
       const sparse = canPack && ext === 'png' ? sparseTexture(bytes, packAlpha) : null;
       costumes.push({ ...c, file, sparse });
@@ -140,7 +149,7 @@ async function emit(source, options: Record<string, any> = {}) {
       }
       let file;
       try {
-        const bytes = await entry.async('nodebuffer');
+        const bytes = Buffer.from(await entry.async('uint8array'));
         const actualExt=soundContainer(bytes,ext);
         file = `${actorDir}/assets/audio/${j}.${actualExt==='mp4'?'wav':actualExt}`;
         files.set(file,actualExt==='mp4'?decodeAudioContainer(bytes,actualExt):actualExt==='wav'?normalizeWav(bytes):bytes);
@@ -226,6 +235,7 @@ async function emit(source, options: Record<string, any> = {}) {
       '',
       `[node name="${stem}" parent="." instance=ExtResource("scene_${i}")]`,
     );
+    reportProgress(options, 'targets', i + 1, targets.length);
   }
   if (ir.errors.length) return { ir, files: new Map() };
   if(operators.enabled){
@@ -246,15 +256,26 @@ async function emit(source, options: Record<string, any> = {}) {
   }
   if(readability.sourceMap)files.set('source-map.json',JSON.stringify(sourceMap,null,2)+'\n');
   files.set('main.tscn', [...resources, '', ...nodes, ''].join('\n'));
+  const runtimeScripts = ['actor.gd', 'main.gd', 'effects.gdshader', 'brightness.gdshader', 'pen_batch.gdshader', 'pen_canvas.gd', 'collision.gd', 's_math.gd', 'costume_library.gd'];
+  const runtimeTotal = 1 + runtimeScripts.length + hasActorFiles.length + (scheduled ? 1 : 0);
+  let runtimeDone = 0;
+  const runtimeTick = () => reportProgress(options, 'runtime', ++runtimeDone, runtimeTotal);
+  reportProgress(options, 'runtime', 0, runtimeTotal);
   files.set('project.godot', await fs.readFile(path.join(__dirname, '../runtime/project.godot')));
-  for (const file of ['actor.gd', 'main.gd', 'effects.gdshader', 'brightness.gdshader', 'pen_batch.gdshader', 'pen_canvas.gd', 'collision.gd', 's_math.gd', 'costume_library.gd'])
+  runtimeTick();
+  for (const file of runtimeScripts) {
     files.set(`compat/${file}`, await fs.readFile(path.join(__dirname, '../runtime', file)));
-  for (const comp of hasActorFiles)
+    runtimeTick();
+  }
+  for (const comp of hasActorFiles) {
     files.set(`compat/components/${comp}`, await fs.readFile(path.join(__dirname, '../runtime/components', comp)));
+    runtimeTick();
+  }
   if (scheduled) {
     let scheduler=await fs.readFile(path.join(__dirname,'../runtime/scheduler.gd'),'utf8');
     if(broadcasts){files.set('compat/events.gd',signalBus(broadcasts));scheduler=scheduler.replace('var events = null','var events = preload("res://compat/events.gd").new()');}
     files.set('compat/scheduler.gd',scheduler);
+    runtimeTick();
   }
   const cfg=ir.config || {width:480,height:360,framerate:30,hq:false,fencing:true,miscLimits:true};
   files.set('project.godot', files.get('project.godot').toString()

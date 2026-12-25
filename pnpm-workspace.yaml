@@ -1,3 +1,5 @@
+allowBuilds:
+  esbuild: true
 blockExoticSubdeps: false
 overrides:
   scratch-parser: https://codeload.github.com/TurboWarp/scratch-parser/tar.gz/25881142869a4a21b183a7955cae4ddde734b8e6
