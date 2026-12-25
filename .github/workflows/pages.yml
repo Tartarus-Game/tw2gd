@@ -38,6 +38,8 @@ jobs:
           pnpm typecheck:web
       - name: Build the local compiler site
         run: pnpm build:web
+        env:
+          TW2GD_BUILD_TIMEZONE: Asia/Shanghai
       - name: Test browser platform adapters
         run: pnpm test:web
       - name: Configure Pages

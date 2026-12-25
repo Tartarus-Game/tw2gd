@@ -26,6 +26,50 @@ test('real TW lowering including mutation, scopes, variant and block provenance'
   assert.match(files.get('actors/actor_arrow/actor_arrow.gd'), /for _i1 in range\(20\):/);
 });
 
+test('TurboWarp extended JSON settings accept non-finite runtime options', async () => {
+  const buffer = await edit((b, p) => {
+    p.targets[0].comments = {
+      config: {
+        blockId: null,
+        x: 50,
+        y: 50,
+        width: 350,
+        height: 170,
+        minimized: false,
+        text: '{"framerate":60,"runtimeOptions":{"maxClones":Infinity,"miscLimits":false,"fencing":false},"hq":true} // _twconfig_',
+      },
+    };
+  });
+  const { ir, files } = await compile(buffer);
+  assert.deepEqual(ir.errors, []);
+  assert.equal(ir.config.framerate, 60);
+  assert.equal(ir.config.hq, true);
+  assert.equal(ir.config.fencing, false);
+  assert.equal(ir.config.miscLimits, false);
+  assert.ok(files.size > 0);
+});
+
+test('malformed TurboWarp settings remain a diagnostic', async () => {
+  const buffer = await edit((b, p) => {
+    p.targets[0].comments = {
+      config: {
+        blockId: null,
+        x: 50,
+        y: 50,
+        width: 350,
+        height: 170,
+        minimized: false,
+        text: '{"framerate":} // _twconfig_',
+      },
+    };
+  });
+  const { ir, files } = await compile(buffer);
+  assert.deepEqual(ir.errors, [
+    { target: 'Stage', opcode: 'twconfig', reason: 'Malformed TurboWarp settings' },
+  ]);
+  assert.equal(files.size, 0);
+});
+
 test('unsupported operations on separate stacks both produce diagnostics', async () => {
   const buffer = await edit((b) => {
     b.up.opcode = 'sensing_setdragmode';

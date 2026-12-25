@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import esbuild from 'esbuild';
+import {injectBuildVersion, resolveBuildVersion} from './build-version.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -58,6 +59,7 @@ const aliases: Record<string, string> = {
 };
 
 async function main(): Promise<void> {
+  const buildVersion = resolveBuildVersion();
   const runtime = await runtimeModule();
   await fs.rm(output, {recursive: true, force: true});
   await fs.mkdir(assets, {recursive: true});
@@ -126,12 +128,14 @@ async function main(): Promise<void> {
       },
     ],
   });
-  await fs.copyFile(path.join(web, 'index.html'), path.join(output, 'index.html'));
+  const html = await fs.readFile(path.join(web, 'index.html'), 'utf8');
+  await fs.writeFile(path.join(output, 'index.html'), injectBuildVersion(html, buildVersion));
   await fs.copyFile(path.join(web, 'styles.css'), path.join(assets, 'styles.css'));
   await fs.writeFile(path.join(output, '.nojekyll'), '');
   const bundles = Object.keys(result.metafile?.outputs || {});
   const manifest = {
     format: 'tw2gd/web-build-1',
+    buildVersion,
     entryPoints: ['assets/app.js', 'assets/compiler.worker.js'],
     runtimeFiles: (runtime.match(/"runtime\//g) || []).length,
     bundles: await Promise.all(['app.js', 'compiler.worker.js'].map(async name => {
@@ -141,6 +145,7 @@ async function main(): Promise<void> {
     esbuildOutputs: bundles.length,
   };
   await fs.writeFile(path.join(output, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  console.log('Build version: ' + buildVersion);
   console.log('Web build written to ' + path.relative(root, output));
   for (const bundle of manifest.bundles) console.log('  ' + bundle.name + ' · ' + bundle.bytes + ' bytes');
 }

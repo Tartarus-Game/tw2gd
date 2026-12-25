@@ -1,4 +1,5 @@
 import Zip from '@turbowarp/jszip';
+import {parse as parseExtendedJson} from '@turbowarp/json';
 import VM from 'scratch-vm/src/virtual-machine.js';
 import Thread from 'scratch-vm/src/engine/thread.js';
 import sb3 from 'scratch-vm/src/serialization/sb3.js';
@@ -129,7 +130,9 @@ function lower({ vm, data }) {
     const line=String(comment.text||'').split('\n').find(x=>x.trim().endsWith('// _twconfig_'));
     if(!line)continue;
     try{
-      const opt=JSON.parse(line.slice(0,line.lastIndexOf('// _twconfig_')).trim());
+      // TurboWarp stores settings with ExtendedJSON, including Infinity and NaN.
+      // Parse data only; never evaluate the comment as JavaScript.
+      const opt=parseExtendedJson(line.slice(0,line.lastIndexOf('// _twconfig_')).trim()) as any;
       for(const k of ['width','height'])if(Number.isInteger(opt[k])&&opt[k]>0&&opt[k]<=4096)config[k]=opt[k];
       if(Number.isInteger(opt.framerate)&&opt.framerate>0&&opt.framerate<=240)config.framerate=opt.framerate;
       if(typeof opt.hq==='boolean')config.hq=opt.hq;

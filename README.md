@@ -46,6 +46,8 @@ pnpm build:web          # 输出到被 Git 忽略的 build/web
 pnpm preview:web        # http://127.0.0.1:4173
 ```
 
+每次 `pnpm build:web` 会按 `Asia/Shanghai`（UTC+8）生成十位日期时间版本号（年、月、日、时、分），例如 `2612252039`。版本显示在页面顶部，并写入 `build/web/manifest.json`；不需要额外的网络请求。`TW2GD_BUILD_TIMEZONE` 可修改时区，`TW2GD_BUILD_VERSION` 可为可复现构建显式指定十位版本号。
+
 进度条报告真实的解析、角色/GDScript 生成、运行时装配和 ZIP 压缩阶段。修改任何编译选项都会使旧下载失效，必须重新编译。除基础选项外，高级面板还提供：
 
 - 优化/基线预设，以及 `numericParameters`、`literalRepeat` 自定义组合；垂直同步、源码绑定、`tw-ir.json` 和 0–9 级 ZIP 压缩。
