@@ -6,7 +6,7 @@
 
 ## 快速运行
 
-开发环境使用 Node.js 22.14+、pnpm 12 和 Godot 4.8。需要访问 pnpm 和 GitHub 的源码归档。请使用可信的本地 SB3。
+开发环境使用 Node.js 22.18+、pnpm 12 和 Godot 4.8。需要访问 pnpm 和 GitHub 的源码归档。请使用可信的本地 SB3。
 
 ```sh
 pnpm install --frozen-lockfile
