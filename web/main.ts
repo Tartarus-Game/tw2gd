@@ -328,8 +328,9 @@ function installOptionHelp(): void {
     label.classList.add('has-tooltip');
     const description = document.createElement('span');
     description.className = 'sr-only';
+    description.lang = 'en';
     description.id = control.id + '-help';
-    description.textContent = help.title + '。' + help.body;
+    description.textContent = help.title + '. ' + help.body;
     label.after(description);
     const describedBy = (control.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
     describedBy.push(description.id);
