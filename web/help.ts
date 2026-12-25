@@ -2,164 +2,163 @@ import {readabilityOptions} from './options.ts';
 
 export type OptionHelp = {title: string; body: string};
 
-// Controlled English in the style of ASD-STE100: short sentences, active voice,
-// consistent terms, and one main idea in each sentence. This is not a claim of
-// formal ASD-STE100 certification.
+// Chinese translations of the controlled-English option help. Keep product
+// names, CLI options, file formats, and technical identifiers unchanged.
 const staticHelp: Record<string, OptionHelp> = {
   vsync: {
-    title: 'Vertical synchronization (vsync)',
-    body: 'The option is on by default. It aligns Godot with the display refresh rate. This alignment can decrease screen tearing. When you disable the option, the compiler writes vsync_mode=0. The CLI option is --no-vsync. When you disable the option, the change can increase tearing and CPU and GPU use. This option does not change the Scratch logic clock.',
+    title: '垂直同步（vsync）',
+    body: '此选项默认启用。它使 Godot 与显示器刷新率同步。这种同步可以减少画面撕裂。关闭此选项后，编译器写入 vsync_mode=0。对应的 CLI 参数是 --no-vsync。关闭后，画面撕裂以及 CPU 和 GPU 占用可能增加。此选项不改变 Scratch 逻辑时钟。',
   },
   optimization: {
-    title: 'Optimization preset',
-    body: 'The optimized preset enables numeric parameter specialization and literal repeat simplification. The baseline preset disables both options. Use --baseline for the baseline preset. The custom preset controls profile.numericParameters and profile.literalRepeat separately. Use diagnostics and replay tests to check the output.',
+    title: '优化预设',
+    body: '优化预设同时启用数值参数特化和常量循环次数简化。基线预设关闭这两个选项。基线预设对应 --baseline。自定义预设可分别控制 profile.numericParameters 和 profile.literalRepeat。请通过诊断和回放测试检查输出。',
   },
   'readability-preset': {
-    title: 'Readability preset',
-    body: 'The default preset enables all readability options except nativeTypedArithmetic. The compact preset disables all 17 options. Use --compact for the compact preset. The custom preset gives access to each option. The CLI options are --readable-KEY, --no-readable-KEY, and --readability=LIST.',
+    title: '可读性预设',
+    body: '默认预设启用除 nativeTypedArithmetic 外的所有可读性选项。紧凑预设关闭全部 17 个选项。紧凑预设对应 --compact。自定义预设可逐项调整这些选项。对应的 CLI 参数是 --readable-KEY、--no-readable-KEY 和 --readability=LIST。',
   },
   'source-bound': {
-    title: 'Source-bound mode',
-    body: 'This option keeps the original IR identities. It also selects source-map-2. The CLI option is --source-bound. The entry-profile and coverage-probe options enable this mode automatically. Do not combine this mode with lift or C# hotspots. Use this mode for debugging, reproduction, and entry configuration.',
+    title: '源码绑定模式',
+    body: '此选项保留原始 IR 身份，并选择 source-map-2。对应的 CLI 参数是 --source-bound。entry-profile 和 coverage-probe 会自动启用此模式。请勿将此模式与 lift 或 C# 热点组合使用。此模式用于调试、问题复现和入口配置。',
   },
   'include-ir': {
-    title: 'Include TurboWarp IR',
-    body: 'This option adds tw-ir.json to the ZIP file. The file contains scripts, procedure variants, type masks, block IDs, and diagnostics. The CLI option is --ir. The file can increase the ZIP size and show the project structure. Enable this option only for analysis. The public page gives no download when diagnostics exist.',
+    title: '附带 TurboWarp IR',
+    body: '此选项将 tw-ir.json 加入 ZIP 文件。该文件包含脚本、过程变体、类型掩码、积木 ID 和诊断。对应的 CLI 参数是 --ir。该文件可能增大 ZIP，并显示项目结构。请仅在分析时启用此选项。存在诊断时，公共页面不提供下载。',
   },
   'numeric-parameters': {
-    title: 'Numeric parameter specialization',
-    body: 'This option sets profile.numericParameters. When static analysis proves the parameter type, the compiler uses a numeric parameter. This change decreases runtime conversions. The optimized preset enables the option. The baseline preset disables the option. This option works independently of literal repeat simplification. Calls without a type proof keep compatible parameters. Use differential replay tests to check these calls.',
+    title: '数值参数特化',
+    body: '此选项设置 profile.numericParameters。静态分析证明参数类型后，编译器使用数值参数。这会减少运行时转换。优化预设启用此选项，基线预设关闭此选项。此选项独立于常量循环次数简化。没有类型证明的调用保留兼容参数。请通过差分回放测试检查这些调用。',
   },
   'literal-repeat': {
-    title: 'Literal repeat simplification',
-    body: 'This option sets profile.literalRepeat. The compiler simplifies loops with a fixed repeat count. Static analysis must prove the count. This change can decrease scheduler work and increase the GDScript size. The compiler does not treat a dynamic count as a constant. The optimized preset enables the option. The baseline preset disables the option. You can combine this option with numeric parameter specialization.',
+    title: '常量循环次数简化',
+    body: '此选项设置 profile.literalRepeat。编译器简化具有固定次数的循环，但静态分析必须证明该次数。这可能减少调度器开销，并增大 GDScript 体积。编译器不会将动态次数视为常量。优化预设启用此选项，基线预设关闭此选项。此选项可与数值参数特化组合使用。',
   },
   lift: {
-    title: 'Bone lifting (--lift)',
-    body: 'The default value is off. The bones value enables experimental bone and position procedure lifting. The optimization can decrease repeated calls and state reads. Only procedures that pass observability analysis take part. Do not combine bones with source-bound mode. After you enable bones, compare the original state track and the images.',
+    title: 'Bone 提升（--lift）',
+    body: '默认值为 off。bones 值启用实验性的骨骼和位置过程提升。此优化可减少重复调用和状态读取。只有通过可观测性分析的过程才会参与。请勿将 bones 与源码绑定模式组合使用。启用 bones 后，请比较原始状态轨迹和画面。',
   },
   collision: {
-    title: 'Collision mode (--collision)',
-    body: 'The default value is off. The off value uses the compatible path. The analytic value enables the experimental analytic collision path. This path can decrease pixel reads. Complex costumes, rotation, and Pen color detection can cause a fallback or a difference. After you enable analytic, compare the state tracks and the images.',
+    title: '碰撞模式（--collision）',
+    body: '默认值为 off。off 值使用兼容路径。analytic 值启用实验性的解析碰撞路径。此路径可减少像素读取。复杂造型、旋转和 Pen 颜色侦测可能导致回退或差异。启用 analytic 后，请比较状态轨迹和画面。',
   },
   'sparse-textures': {
-    title: 'Sparse PNG textures',
-    body: 'The CLI option is --sparse-textures. The compiler divides a large sparse PNG into page-table blocks. The compiler allocates only blocks that contain nontransparent pixels. This change can decrease video memory use. The logical size and collision bounds stay unchanged. Dense small images get little benefit. The compiler does not pack textures for paths that need the original texture, such as pen.stamp.',
+    title: '稀疏 PNG 纹理',
+    body: '对应的 CLI 参数是 --sparse-textures。编译器将大型稀疏 PNG 划分为页表分块，并只分配包含非透明像素的分块。这可以减少显存占用。逻辑尺寸和碰撞边界保持不变。密集小图收益有限。编译器不会为需要原始纹理的路径打包纹理，例如 pen.stamp。',
   },
   'trim-textures': {
-    title: 'Alpha trimming threshold',
-    body: 'The CLI option is --trim-textures=ALPHA. Values from 0 to 1 disable trimming. Values from 2 to 255 enable trimming. The compiler uses the alpha threshold to calculate the bounds. The page table removes transparent edges. A higher threshold removes more pixels with low alpha. This change can alter the edge appearance. The logical size stays unchanged. This option needs native asset resources. Do not use this option with Pen stamp.',
+    title: 'Alpha 裁剪阈值',
+    body: '对应的 CLI 参数是 --trim-textures=ALPHA。取值为 0–1 时关闭裁剪，取值为 2–255 时启用裁剪。编译器根据 Alpha 阈值计算包围盒，页表裁剪透明边缘。阈值越高，裁掉的低 Alpha 像素越多，边缘观感可能改变。逻辑尺寸保持不变。此选项需要原生资产资源，请勿与 Pen stamp 一起使用。',
   },
   'csharp-hotspots': {
-    title: 'C# numeric hotspots',
-    body: 'The CLI option is --csharp-hotspots. The compiler writes HotKernels.cs and Tw2gd.csproj for synchronous numeric hotspots. Each hotspot must meet the static constraints. The compiler marks the project as C#. The browser does not compile C#. You need Godot .NET and the .NET SDK. Other hotspots stay in GDScript. Do not combine this option with source-bound mode.',
+    title: 'C# 数值热点',
+    body: '对应的 CLI 参数是 --csharp-hotspots。编译器为同步数值热点生成 HotKernels.cs 和 Tw2gd.csproj，每个热点都必须满足静态约束。编译器将项目标记为 C# 项目，但浏览器不会编译 C#。需要 Godot .NET 版和 .NET SDK。其他热点仍使用 GDScript。请勿将此选项与源码绑定模式组合使用。',
   },
   'coverage-probe': {
-    title: 'Coverage probe',
-    body: 'The CLI option is --coverage-probe. The compiler generates a test project with probes and coverage-sites.json. The file records the entries and statements that run. Do not use this project for a normal release. This option enables source-bound mode automatically. It stays separate from closure, operator, and managed probes. Coverage does not prove equal behavior.',
+    title: '覆盖率探针',
+    body: '对应的 CLI 参数是 --coverage-probe。编译器生成带探针的测试项目和 coverage-sites.json，文件记录实际执行的入口和语句。请勿将此项目用于正式发布。此选项自动启用源码绑定模式，并与 closure、operator 和 managed 探针保持隔离。覆盖率不能证明行为等效。',
   },
   'zip-level': {
-    title: 'ZIP compression level',
-    body: 'This option changes only the ZIP container. It does not change the GDScript. Level 0 uses STORE. Levels 1 to 9 use DEFLATE. The default level is 6. A higher level can make a smaller file. A higher level can also need more time and memory in the browser. Compare the extracted files, not the outer ZIP bytes.',
+    title: 'ZIP 压缩级别',
+    body: '此选项只改变 ZIP 容器，不改变 GDScript。级别 0 使用 STORE，级别 1–9 使用 DEFLATE，默认级别为 6。更高级别可能生成更小的文件，但浏览器可能需要更多时间和内存。请比较解压后的文件，而不是外层 ZIP 字节。',
   },
   'operator-mode': {
-    title: 'Native operator mode',
-    body: 'The CLI option is --operators=off|probe|guarded|trial. The off value disables native operators. The probe value writes observations and site data. The guarded value uses only proven or configured sites. The trial value needs a profile that matches the current SB3 file. You can use review decisions with trial. The trial value does not automatically prove equal behavior.',
+    title: '原生算子模式',
+    body: '对应的 CLI 参数是 --operators=off|probe|guarded|trial。off 值停用原生算子。probe 值输出观测数据和站点数据。guarded 值只使用已证明或已配置的站点。trial 值需要与当前 SB3 文件匹配的 Profile，可与人工复核 Decisions 一起使用。trial 不会自动证明行为等效。',
   },
   'function-mode': {
-    title: 'Native function mode',
-    body: 'The CLI option is --functions. This option controls native functions separately from native operators. The default value is inherit. The inherit value follows the operator mode. You can also select off, probe, guarded, or trial. The trial value needs a profile that matches the current SB3 file. A review exemption cannot cover a function type or domain error.',
+    title: '原生函数模式',
+    body: '对应的 CLI 参数是 --functions。此选项独立于原生算子控制原生函数。默认值为 inherit，即跟随算子模式。也可选择 off、probe、guarded 或 trial。trial 需要与当前 SB3 文件匹配的 Profile。人工差异豁免不能覆盖函数类型或定义域错误。',
   },
   'allow-reviewed-deviations': {
-    title: 'Allow reviewed deviations',
-    body: 'The CLI option is --allow-reviewed-deviations. The option is off by default. It allows only known diff sites that a review decision accepts. It does not cover invalid type or domain errors. It does not make an unobserved site proven. Read the counterexamples in the operator-review report before you enable this option.',
+    title: '允许已复核差异',
+    body: '对应的 CLI 参数是 --allow-reviewed-deviations，此选项默认关闭。它仅允许人工复核 Decision 明确接受的已知差异站点，不覆盖 invalid 类型或定义域错误，也不会把未观测站点变为已证明。启用前，请阅读 operator-review 报告中的具体反例。',
   },
   'operator-profile': {
-    title: 'Operator observation profile',
-    body: 'The CLI option is --operator-profile=REPORT.json. The trial mode needs this file. The file must use the tw2gd/operator-profile-1 format. It contains observation counts, selected sites, and the source SB3 SHA-256. The page reads the local JSON file and does not upload it. The compiler reports an error for a source mismatch, an unobserved site, or a rejected site.',
+    title: '算子观测 Profile',
+    body: '对应的 CLI 参数是 --operator-profile=REPORT.json，trial 模式需要此文件。文件必须采用 tw2gd/operator-profile-1 格式，包含观测计数、selected 站点和源 SB3 的 SHA-256。页面只读取本地 JSON 文件，不上传。源不匹配、站点未观测或站点已拒绝时，编译器会报告错误。',
   },
   'operator-decisions': {
-    title: 'Review decisions',
-    body: 'The CLI option is --review-decisions=DECISIONS.json. Use this file only with trial mode. Each review ID selects native or compat and gives a reason. A native choice for a known diff also needs a deviation exemption. An invalid result cannot receive an exemption. The top-level JSON value must be an object. The maximum local file size is 4 MB.',
+    title: '人工复核 Decisions',
+    body: '对应的 CLI 参数是 --review-decisions=DECISIONS.json，请仅与 trial 模式一起使用。每个 Review ID 选择 native 或 compat，并说明原因。对已知差异选择 native 时，还需要差异豁免；invalid 结果不能获得豁免。顶层 JSON 值必须是对象，本地文件最大 4 MB。',
   },
   'names-overlay': {
-    title: 'Name alias',
-    body: 'The CLI option is --names=ALIAS.json. The file overrides generated names for targets, variable IDs, and procedure variants. The compiler does not infer behavior from these names. The compiler rejects unknown targets or IDs, duplicate names, GDScript reserved words, and generated prefixes. The top-level format is { "targets": { ... } }. The maximum file size is 4 MB.',
+    title: '命名 Alias',
+    body: '对应的 CLI 参数是 --names=ALIAS.json。文件覆盖目标、变量 ID 和过程 variant 的生成名称，编译器不会根据这些名称推断行为。编译器会拒绝未知目标或 ID、重名、GDScript 保留字和生成前缀。顶层格式为 { "targets": { ... } }，文件最大 4 MB。',
   },
   'entry-profile': {
-    title: 'Entry profile',
-    body: 'The CLI option is --entry-profile=FILE.json. The file sets literalRepeat, foldDegrees, numericParameters, and other policies by entry ID. This option enables source-bound mode automatically. The format and source values must match the current SB3 file. Use this file to reproduce automated search results. The compiler writes entry-profiles.json for review. Do not combine this option with lift, C# hotspots, or other global transforms.',
+    title: '入口 Profile',
+    body: '对应的 CLI 参数是 --entry-profile=FILE.json。文件按入口 ID 设置 literalRepeat、foldDegrees、numericParameters 等策略，并自动启用源码绑定模式。format 和 source 值必须与当前 SB3 文件匹配。此文件用于复现自动搜索结果，编译器写入 entry-profiles.json 供复核。请勿与 lift、C# 热点或其他全局变换组合使用。',
   },
 };
 
 const readabilityHelp = {
   splitAssets: {
-    title: 'Separate asset data (splitAssets)',
-    body: 'The option is on by default. The compiler writes costume and sound metadata to separate asset scripts or .tres files. This change keeps the main actor script smaller and easier to edit. When you disable the option, the compiler can inline the data in other output. This option and nativeAssetResources control the final asset form.',
+    title: '独立资产数据（splitAssets）',
+    body: '此选项默认启用。编译器将造型和声音元数据写入独立资产脚本或 .tres 文件，使主角色脚本更简洁、更易编辑。关闭后，编译器可能将数据内联到其他输出。此选项与 nativeAssetResources 共同决定最终资产形式。',
   },
   formatData: {
-    title: 'Format data (formatData)',
-    body: 'The option is on by default. The compiler formats generated variables, lists, and data literals. It keeps their values and order unchanged. When you disable the option, the compiler can decrease whitespace and file size. When you disable the option, the compiler can also make long data lines harder to review. This option does not change Scratch list index behavior.',
+    title: '格式化数据（formatData）',
+    body: '此选项默认启用。编译器格式化生成的变量、列表和数据字面量，并保持其值与顺序不变。关闭后可减少空白和文件体积，但长数据行可能更难复核。此选项不改变 Scratch 列表索引行为。',
   },
   wrapExpressions: {
-    title: 'Wrap expressions (wrapExpressions)',
-    body: 'The option is on by default. The compiler wraps long expressions at valid GDScript grouping delimiters. It does not change strings, comments, or literals. When you disable the option, the compiler produces fewer lines and can produce very long lines. The source map records the positions after wrapping.',
+    title: '自动换行表达式（wrapExpressions）',
+    body: '此选项默认启用。编译器在有效的 GDScript 分组分隔符处折行长表达式，不改变字符串、注释或字面量。关闭后生成更少行，也可能产生超长行。Source Map 记录折行后的位置。',
   },
   sourceMap: {
-    title: 'Generate a source map (sourceMap)',
-    body: 'The option is on by default. The compiler writes source-map.json. The file links generated positions to targets, entries, and block IDs. Use the file for debugging and review. When you disable the option, the compiler omits source-map.json. This change decreases the output size. Source-bound mode uses source-map-2.',
+    title: '生成 Source Map（sourceMap）',
+    body: '此选项默认启用。编译器写入 source-map.json，将生成位置关联到目标、入口和积木 ID，供调试和复核使用。关闭后不生成 source-map.json，并减小输出体积。源码绑定模式使用 source-map-2。',
   },
   contextFreeProcedures: {
-    title: 'Context-free procedures (contextFreeProcedures)',
-    body: 'The option is on by default. The compiler reduces procedure dependence on the call context when possible. This change can decrease hidden state and repeated argument passing. Procedures without enough evidence keep the original call convention. This option does not make every custom block a pure function.',
+    title: '上下文无关过程（contextFreeProcedures）',
+    body: '此选项默认启用。编译器尽可能降低过程对调用上下文的依赖，以减少隐藏状态和重复参数传递。证据不足的过程保留原始调用约定。此选项不会把每个自定义积木都变成纯函数。',
   },
   mathHelpers: {
-    title: 'Math helpers (mathHelpers)',
-    body: 'The option is on by default. The compiler extracts reusable Scratch-compatible math helper functions. This change avoids repeated conversion logic at each call site. When you disable the option, the compiler can inline more code. When sMathClass is also on, the helpers enter the sMath namespace.',
+    title: '数学辅助函数（mathHelpers）',
+    body: '此选项默认启用。编译器提取可复用的 Scratch 兼容数学辅助函数，避免每个调用点重复生成转换逻辑。关闭后可能内联更多代码。同时启用 sMathClass 时，辅助函数进入 sMath 命名空间。',
   },
   typedState: {
-    title: 'Typed state (typedState)',
-    body: 'The option is on by default. When static analysis proves the type, the compiler uses a more specific GDScript type. This change decreases Variant conversions for variables and actor state. Insufficient type evidence keeps the compatible type. This option is separate from nativeTypedArithmetic.',
+    title: '类型化状态（typedState）',
+    body: '此选项默认启用。静态分析证明类型后，编译器使用更具体的 GDScript 类型，以减少变量和角色状态的 Variant 转换。类型证据不足时保留兼容类型。此选项与 nativeTypedArithmetic 相互独立。',
   },
   commandProcedures: {
-    title: 'Command procedures (commandProcedures)',
-    body: 'The option is on by default. The compiler uses a command-procedure layout for generated statements. This layout improves readability and call boundaries. When you disable the option, the compiler restores the older layout and can change byte comparisons. Use differential replay tests to check behavior, not only the code shape.',
+    title: '命令式过程（commandProcedures）',
+    body: '此选项默认启用。编译器使用命令式过程布局组织生成语句，以改善可读性和调用边界。关闭后恢复旧布局，并可能改变字节比较结果。请用差分回放测试检查行为，而不能只看代码形状。',
   },
   collapseCasts: {
-    title: 'Collapse casts (collapseCasts)',
-    body: 'The option is on by default. The compiler removes casts when static analysis proves them unnecessary. Examples include cast.toNumber and cast.toBoolean. This change decreases runtime work. The compiler keeps casts for special numbers, string coercion, and procedure calls. An entry profile can override this option for each entry.',
+    title: '折叠类型转换（collapseCasts）',
+    body: '此选项默认启用。静态分析证明转换多余时，编译器将其移除，例如 cast.toNumber 和 cast.toBoolean，以减少运行时开销。编译器对特殊数值、字符串强制转换和过程调用保留转换。入口 Profile 可按入口覆盖此选项。',
   },
   arithmeticHelpers: {
-    title: 'Arithmetic helpers (arithmeticHelpers)',
-    body: 'The option is on by default. The compiler extracts reusable arithmetic-compatible functions. These functions handle division, modulo, precision, and other differences between Scratch and GDScript. When you disable the option, the compiler can inline more expressions. Test native arithmetic separately when you enable it.',
+    title: '算术辅助函数（arithmeticHelpers）',
+    body: '此选项默认启用。编译器提取可复用的算术兼容函数，处理 Scratch 与 GDScript 在除法、取模、精度等方面的差异。关闭后可能内联更多表达式。启用原生算术时，请单独测试。',
   },
   numericArguments: {
-    title: 'Numeric procedure arguments (numericArguments)',
-    body: 'The option is on by default. The compiler uses float for a parameter when every call site has a numeric type. This change removes some conversions. Without a global proof, the parameter keeps Variant. An entry profile can override the option for each procedure signature key.',
+    title: '数值过程参数（numericArguments）',
+    body: '此选项默认启用。当每个调用点的类型都为数值时，编译器将参数设为 float，以减少部分转换。没有全局证明时，参数保留 Variant。入口 Profile 可按过程签名键覆盖此选项。',
   },
   foldDegrees: {
-    title: 'Fold degree constants (foldDegrees)',
-    body: 'The option is on by default. The compiler folds angle calculations and direction constants when static analysis proves the values. This change decreases repeated trigonometry and normalization. Dynamic directions, random values, and unmodeled side effects prevent folding. An entry profile can adjust this option.',
+    title: '折叠角度常量（foldDegrees）',
+    body: '此选项默认启用。静态分析证明取值后，编译器折叠角度计算和方向常量，以减少重复三角函数和规范化操作。动态方向、随机值和未建模副作用会阻止折叠。入口 Profile 可调整此选项。',
   },
   sMathClass: {
-    title: 'sMath namespace (sMathClass)',
-    body: 'The option is on by default. The compiler puts compatible math functions in the sMath namespace. Examples include number, add, and sin_deg. This change prevents conflicts with GDScript global functions. When you disable the option, the compiler uses the older global names. The Scratch conversion rules stay unchanged.',
+    title: 'sMath 命名空间（sMathClass）',
+    body: '此选项默认启用。编译器将 number、add 和 sin_deg 等兼容数学函数放入 sMath 命名空间，以避免与 GDScript 全局函数冲突。关闭后使用旧版全局名称，Scratch 转换规则保持不变。',
   },
   signalBroadcasts: {
-    title: 'Native broadcast signals (signalBroadcasts)',
-    body: 'The option is on by default. Concurrent projects receive a native Godot signal bus and events.gd for the broadcast catalog. This change decreases string lookups. A simple project may not need the scheduler. When you disable the option, the compiler keeps the older broadcast path. Compare broadcast order and clone behavior after you change this option.',
+    title: '原生广播信号（signalBroadcasts）',
+    body: '此选项默认启用。并发工程获得用于广播目录的原生 Godot 信号总线和 events.gd，以减少字符串查找。简单工程可能不需要 scheduler。关闭后保留旧广播路径。更改此选项后，请比较广播顺序和克隆行为。',
   },
   nativeInputMap: {
-    title: 'Native InputMap (nativeInputMap)',
-    body: 'The option is on by default. The compiler generates Godot InputMap actions and INPUT_ACTIONS from project keys. The Godot editor shows these input settings. When you disable the option, the compiler uses compatible input reads. Test special keys, Unicode, and multiple devices.',
+    title: '原生 InputMap（nativeInputMap）',
+    body: '此选项默认启用。编译器根据项目按键生成 Godot InputMap 动作和 INPUT_ACTIONS，Godot 编辑器会显示这些输入设置。关闭后使用兼容输入读取。请测试特殊键、Unicode 和多设备输入。',
   },
   nativeAssetResources: {
-    title: 'Native asset resources (nativeAssetResources)',
-    body: 'The option is on by default. The compiler generates .tres asset resources that are visible in the editor. Sparse textures and alpha trimming use these resources. When you disable the option, the compiler falls back to asset GDScript. Missing or unsupported assets produce diagnostics. The compiler does not skip them silently.',
+    title: '原生资产资源（nativeAssetResources）',
+    body: '此选项默认启用。编译器生成编辑器可见的 .tres 资产资源，供稀疏纹理和 Alpha 裁剪使用。关闭后回退到资产 GDScript。缺失或不支持的资产会产生诊断，编译器不会静默跳过。',
   },
   nativeTypedArithmetic: {
-    title: 'Native typed arithmetic (nativeTypedArithmetic)',
-    body: 'This experimental option is off by default. Proven sites can use native GDScript arithmetic and types. This change can improve performance. Floating-point values, division by zero, NaN, Infinity, and coercion boundaries need careful tests. Enable the option one site at a time. Use a profile, counterexample reviews, and full replay tests.',
+    title: '原生类型化算术（nativeTypedArithmetic）',
+    body: '此实验选项默认关闭。已证明站点可以使用原生 GDScript 算术和类型，可能提升性能。浮点值、除零、NaN、Infinity 和强制转换边界需要仔细测试。请每次只为一个站点启用此选项，并结合 Profile、反例复核和完整回放测试。',
   },
 } satisfies Record<(typeof readabilityOptions)[number]['key'], OptionHelp>;
 
