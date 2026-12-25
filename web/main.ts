@@ -1,4 +1,5 @@
 import {defaultReadability, readabilityOptions} from './options.ts';
+import {optionHelp} from './help.ts';
 import type {BrowserCompileOptions, FunctionMode, OperatorMode} from './options.ts';
 
 type Summary = {targets: number; files: number; bytes: number};
@@ -31,6 +32,7 @@ const progressPanel = byId<HTMLDivElement>('progress-panel');
 const progressBar = byId<HTMLProgressElement>('compile-progress');
 const progressStage = byId<HTMLSpanElement>('progress-stage');
 const progressPercent = byId<HTMLSpanElement>('progress-percent');
+const tooltip = byId<HTMLDivElement>('option-tooltip');
 
 let selected: File | null = null;
 let download: Uint8Array | null = null;
@@ -39,6 +41,7 @@ let busy = false;
 let request = 0;
 let worker: Worker | null = null;
 let currentProgress = 0;
+let tooltipControl: HTMLElement | null = null;
 
 const readabilityInputs = new Map<string, HTMLInputElement>();
 for (const option of readabilityOptions) {
@@ -272,6 +275,89 @@ async function readOptions(): Promise<BrowserCompileOptions> {
   };
 }
 
+function hideOptionHelp(): void {
+  tooltipControl = null;
+  tooltip.hidden = true;
+  tooltip.setAttribute('aria-hidden', 'true');
+  tooltip.replaceChildren();
+}
+
+function positionOptionHelp(control: HTMLElement): void {
+  if (tooltip.hidden) return;
+  const anchor = control.closest('label') || control;
+  const rect = anchor.getBoundingClientRect();
+  const margin = 12;
+  const gap = 10;
+  tooltip.style.maxWidth = Math.max(0, Math.min(440, window.innerWidth - margin * 2)) + 'px';
+  tooltip.style.left = '0px';
+  tooltip.style.top = '0px';
+  const box = tooltip.getBoundingClientRect();
+  const left = Math.max(margin, Math.min(rect.left, window.innerWidth - box.width - margin));
+  let top = rect.bottom + gap;
+  if (top + box.height > window.innerHeight - margin)
+    top = rect.top - box.height - gap;
+  top = Math.max(margin, Math.min(top, window.innerHeight - box.height - margin));
+  tooltip.style.left = Math.round(left) + 'px';
+  tooltip.style.top = Math.round(top) + 'px';
+}
+
+function showOptionHelp(control: HTMLElement): void {
+  const help = optionHelp[control.id];
+  if (!help) {
+    hideOptionHelp();
+    return;
+  }
+  if (tooltipControl !== control) {
+    tooltipControl = control;
+    const title = document.createElement('strong');
+    title.textContent = help.title;
+    const body = document.createElement('span');
+    body.textContent = help.body;
+    tooltip.replaceChildren(title, body);
+    tooltip.hidden = false;
+    tooltip.setAttribute('aria-hidden', 'false');
+  }
+  positionOptionHelp(control);
+}
+
+function installOptionHelp(): void {
+  for (const control of optionControls) {
+    const help = optionHelp[control.id];
+    const label = control.closest('label');
+    if (!help || !label) throw Error('缺少编译选项说明：' + control.id);
+    label.classList.add('has-tooltip');
+    const description = document.createElement('span');
+    description.className = 'sr-only';
+    description.id = control.id + '-help';
+    description.textContent = help.title + '。' + help.body;
+    label.after(description);
+    const describedBy = (control.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+    describedBy.push(description.id);
+    control.setAttribute('aria-describedby', describedBy.join(' '));
+    label.addEventListener('pointerenter', () => showOptionHelp(control));
+    label.addEventListener('pointerleave', () => {
+      if (tooltipControl === control && !label.contains(document.activeElement)) hideOptionHelp();
+    });
+    control.addEventListener('focusin', () => showOptionHelp(control));
+    control.addEventListener('focusout', event => {
+      if (tooltipControl === control && !label.contains((event as FocusEvent).relatedTarget as Node | null))
+        hideOptionHelp();
+    });
+  }
+}
+
+installOptionHelp();
+window.addEventListener('resize', () => {
+  if (tooltipControl) positionOptionHelp(tooltipControl);
+});
+window.addEventListener('scroll', () => {
+  if (tooltipControl) positionOptionHelp(tooltipControl);
+}, true);
+for (const details of document.querySelectorAll('details'))
+  details.addEventListener('toggle', () => {
+    if (!details.open) hideOptionHelp();
+  });
+
 try {
   // Keep the URL expression dynamic: esbuild must emit the worker as a
   // separate entry, not try to inline it into the UI bundle.
@@ -335,6 +421,7 @@ fileInput.addEventListener('change', () => {
 
 compileButton.addEventListener('click', async () => {
   if (!selected || !worker || busy) return;
+  hideOptionHelp();
   busy = true;
   download = null;
   resultPanel.hidden = true;

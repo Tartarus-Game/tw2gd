@@ -19,7 +19,7 @@
     "preview:web": "node scripts/serve-web.ts",
     "fixtures": "node scripts/fetch-fixtures.ts",
     "test": "node --test test/*.test.ts",
-    "test:web": "node --test test/web-shims.test.ts test/web-compiler.test.ts",
+    "test:web": "node --test test/web-shims.test.ts test/web-compiler.test.ts test/web-help.test.ts",
     "demo": "node src/cli.ts examples/demo.sb3 build/demo",
     "lab": "node src/lab/run.ts",
     "entry-lab": "node src/lab/entry.ts",

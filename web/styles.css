@@ -72,6 +72,13 @@ h2 { font-size: 1.15rem; letter-spacing: -.02em; margin: 0; }
 .suboptions > strong { display: block; margin-bottom: 12px; font-size: 12px; }
 .advanced-stack { display: grid; gap: 18px; }
 .option-note { margin: 0; color: var(--muted); font-size: 12px; }
+.help-note { margin-bottom: 14px; }
+.has-tooltip { cursor: help; }
+.has-tooltip input, .has-tooltip select { cursor: help; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.option-tooltip { position: fixed; z-index: 1000; width: max-content; max-height: calc(100dvh - 24px); overflow-y: auto; pointer-events: none; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--surface); color: var(--ink); box-shadow: 0 14px 40px rgb(0 0 0 / 22%); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.option-tooltip strong { display: block; margin-bottom: 6px; color: var(--ink); font-size: 13px; }
+.option-tooltip span { display: block; white-space: pre-line; color: var(--muted); }
 .option-section h3 { margin: 0 0 12px; font-size: 13px; }
 .option-section .option-grid { padding: 0; }
 .option-group { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
