@@ -1,6 +1,6 @@
 # tw2gd
 
-[English](README.md) | **简体中文**
+[English](README.md) | **简体中文** | [日本語](README.ja.md)
 
 将 Scratch 3 的 `.sb3` 工程通过 **TurboWarp IR** 编译成可编辑的 Godot 4 场景和 GDScript。当前为原生积木子集的实验实现。生成后的工程可以脱离 Node.js 和 Scratch VM 运行。
 
