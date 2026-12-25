@@ -133,3 +133,8 @@ footer { color: var(--muted); border-top: 1px solid var(--line); padding-top: 20
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.hero-tools { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+.hero-tools .eyebrow { margin: 8px 0; }
+.language-select { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.language-select select { min-height: 34px; border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; background: var(--surface); color: var(--ink); }

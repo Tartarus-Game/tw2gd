@@ -1,5 +1,8 @@
 import {defaultReadability, readabilityOptions} from './options.ts';
-import {optionHelp} from './help.ts';
+import {optionHelp, optionHelpEn} from './help.ts';
+import {msg, savedLanguage, translate} from './i18n.ts';
+import {bindStaticTranslations} from './i18n-dom.ts';
+import type {Language, Message} from './i18n.ts';
 import type {BrowserCompileOptions, FunctionMode, OperatorMode} from './options.ts';
 
 type Summary = {targets: number; files: number; bytes: number};
@@ -8,6 +11,7 @@ type WorkerMessage = {
   id: number;
   type: 'progress' | 'done' | 'error';
   message?: string;
+  messageZh?: string;
   value?: number;
   zip?: ArrayBuffer | null;
   errors?: Diagnostic[];
@@ -42,6 +46,16 @@ let request = 0;
 let worker: Worker | null = null;
 let currentProgress = 0;
 let tooltipControl: HTMLElement | null = null;
+const languageSelect = byId<HTMLSelectElement>('language');
+const applyStaticTranslations = bindStaticTranslations(document.documentElement);
+let language: Language = 'en';
+try { language = savedLanguage(window.localStorage); } catch { /* Storage may be disabled. */ }
+let lastStatus = msg('Waiting for a Scratch 3 project.', '等待选择一个 Scratch 3 项目。');
+let lastProgress = msg('Preparing…', '准备中…');
+let lastError: Message | null = null;
+const localize = (message: Message) => translate(message, language);
+const activeHelp = () => language === 'zh-CN' ? optionHelp : optionHelpEn;
+const readabilityText = new Map<string, {title: Text; hint: HTMLElement}>();
 
 const readabilityInputs = new Map<string, HTMLInputElement>();
 for (const option of readabilityOptions) {
@@ -53,9 +67,11 @@ for (const option of readabilityOptions) {
   input.dataset.option = '';
   input.checked = defaultReadability[option.key] !== false;
   const text = document.createElement('span');
-  text.textContent = option.label;
+  const title = document.createTextNode(option.labelEn);
+  text.append(title);
   const hint = document.createElement('small');
-  hint.textContent = option.key + ' · ' + option.hint;
+  hint.textContent = option.key + ' · ' + option.hintEn;
+  readabilityText.set(option.key, {title, hint});
   text.append(hint);
   label.append(input, text);
   byId<HTMLDivElement>('readability-options').append(label);
@@ -70,17 +86,19 @@ function formatBytes(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
-function setStatus(message: string, working = false): void {
-  status.textContent = message;
+function setStatus(message: Message, working = false): void {
+  lastStatus = message;
+  status.textContent = localize(message);
   status.classList.toggle('working', working);
 }
 
-function setProgress(value: number, message: string): void {
+function setProgress(value: number, message: Message): void {
+  lastProgress = message;
   currentProgress = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
   progressPanel.hidden = false;
   progressBar.value = currentProgress;
   progressBar.textContent = Math.round(currentProgress) + '%';
-  progressStage.textContent = message;
+  progressStage.textContent = localize(message);
   progressPercent.textContent = Math.round(currentProgress) + '%';
 }
 
@@ -88,23 +106,26 @@ function resetProgress(): void {
   currentProgress = 0;
   progressPanel.hidden = true;
   progressBar.value = 0;
-  progressStage.textContent = '准备中…';
+  lastProgress = msg('Preparing…', '准备中…');
+  progressStage.textContent = localize(lastProgress);
   progressPercent.textContent = '0%';
 }
 
-function showError(message: string, diagnostics: Diagnostic[] = []): void {
+function showError(message: Message, diagnostics: Diagnostic[] = []): void {
+  lastError = message;
   errorBox.hidden = false;
-  errorBox.querySelector('p')!.textContent = message;
+  errorBox.querySelector('p')!.textContent = localize(message);
   diagnosticList.replaceChildren();
   for (const item of diagnostics) {
     const li = document.createElement('li');
     const location = [item.target, item.opcode, item.block].filter(Boolean).join(' · ');
-    li.textContent = (location ? location + '：' : '') + item.reason;
+    li.textContent = (location ? location + ': ' : '') + item.reason;
     diagnosticList.append(li);
   }
 }
 
 function clearError(): void {
+  lastError = null;
   errorBox.hidden = true;
   diagnosticList.replaceChildren();
 }
@@ -129,7 +150,7 @@ function invalidateResult(): void {
   resultPanel.hidden = true;
   clearError();
   resetProgress();
-  setStatus('选项已更改，请重新编译以生成匹配的 ZIP。');
+  setStatus(msg("Options changed. Compile again to generate a matching ZIP.", "选项已更改，请重新编译以生成匹配的 ZIP。"));
   updateButtons();
 }
 
@@ -158,7 +179,7 @@ function handleOptionChange(event: Event): void {
 function chooseFile(file: File | undefined): void {
   if (busy || !file) return;
   if (!file.name.toLowerCase().endsWith('.sb3')) {
-    showError('请选择 Scratch 3 的 .sb3 文件。');
+    showError(msg("Please select a Scratch 3 .sb3 file.", "请选择 Scratch 3 的 .sb3 文件。"));
     return;
   }
   selected = file;
@@ -170,16 +191,16 @@ function chooseFile(file: File | undefined): void {
   fileMeta.textContent = file.name + ' · ' + formatBytes(file.size);
   const base = file.name.replace(/\.sb3$/i, '').replace(/[\\/:*?"<>|]+/g, '-').trim();
   downloadName = (base || 'tw2gd-project') + '.godot.zip';
-  setStatus('已选择项目，可以开始本地编译。');
+  setStatus(msg("Project selected. Ready to compile locally.", "已选择项目，可以开始本地编译。"));
   updateButtons();
 }
 
-function fail(message: string): void {
+function fail(message: Message): void {
   busy = false;
   download = null;
   resultPanel.hidden = true;
-  if (!progressPanel.hidden) setProgress(currentProgress, '编译未完成。');
-  setStatus('编译未完成。');
+  if (!progressPanel.hidden) setProgress(currentProgress, msg("Compilation did not finish.", "编译未完成。"));
+  setStatus(msg("Compilation did not finish.", "编译未完成。"));
   showError(message);
   updateButtons();
 }
@@ -187,7 +208,7 @@ function fail(message: string): void {
 function finish(message: WorkerMessage): void {
   if (message.id !== request) return;
   if (message.type === 'error') {
-    fail(message.message || '浏览器编译器发生未知错误。');
+    fail(message.message ? msg(message.message, message.messageZh || message.message) : msg('An unknown browser compiler error occurred.', '浏览器编译器发生未知错误。'));
     return;
   }
   if (message.type !== 'done') return;
@@ -196,9 +217,9 @@ function finish(message: WorkerMessage): void {
   if (errors.length || !message.zip) {
     download = null;
     resultPanel.hidden = true;
-    setProgress(currentProgress, '编译停止：请查看诊断。');
-    setStatus('发现尚未支持的内容，未生成下载。');
-    showError('请根据下面的诊断调整项目或选项，或使用 Node CLI 查看完整兼容性信息。', errors);
+    setProgress(currentProgress, msg("Compilation stopped. See diagnostics.", "编译停止：请查看诊断。"));
+    setStatus(msg("Unsupported content detected. No download was generated.", "发现尚未支持的内容，未生成下载。"));
+    showError(msg("Adjust your project or options based on the diagnostics below, or use the Node CLI for full compatibility details.", "请根据下面的诊断调整项目或选项，或使用 Node CLI 查看完整兼容性信息。"), errors);
     updateButtons();
     return;
   }
@@ -209,31 +230,35 @@ function finish(message: WorkerMessage): void {
   byId('result-size').textContent = formatBytes(summary.bytes || download.length);
   resultPanel.hidden = false;
   clearError();
-  setProgress(100, '编译完成，ZIP 已生成。');
-  setStatus('编译完成。ZIP 已在当前浏览器中生成。');
+  setProgress(100, msg("Compilation complete. ZIP generated.", "编译完成，ZIP 已生成。"));
+  setStatus(msg("Compilation complete. The ZIP was generated in your browser.", "编译完成。ZIP 已在当前浏览器中生成。"));
   updateButtons();
 }
 
-function numberOption(id: string, label: string, minimum: number, maximum: number): number {
+class LocalizedError extends Error {
+  constructor(readonly localized: Message) { super(localized.en); }
+}
+
+function numberOption(id: string, label: Message, minimum: number, maximum: number): number {
   const raw = byId<HTMLInputElement>(id).value.trim();
   const value = Number(raw);
   if (!raw || !Number.isInteger(value) || value < minimum || value > maximum)
-    throw Error(`${label}必须是 ${minimum}–${maximum} 之间的整数。`);
+    throw new LocalizedError(msg(`${label.en} must be an integer between ${minimum} and ${maximum}.`, `${label.zh}必须是 ${minimum}–${maximum} 之间的整数。`));
   return value;
 }
 
-async function readJsonOption(id: string, label: string): Promise<Record<string, any> | undefined> {
+async function readJsonOption(id: string, label: Message): Promise<Record<string, any> | undefined> {
   const file = byId<HTMLInputElement>(id).files?.[0];
   if (!file) return undefined;
-  if (file.size > 4 * 1024 * 1024) throw Error(label + '超过 4 MB，请缩小后重试。');
+  if (file.size > 4 * 1024 * 1024) throw new LocalizedError(msg(label.en + ' exceeds 4 MB. Reduce the file size and try again.', label.zh + '超过 4 MB，请缩小后重试。'));
   let value: any;
   try {
     value = JSON.parse(await file.text());
   } catch (error: any) {
-    throw Error(label + '不是有效 JSON：' + String(error?.message || error));
+    throw new LocalizedError(msg(label.en + ' is not valid JSON: ' + String(error?.message || error), label.zh + '不是有效 JSON：' + String(error?.message || error)));
   }
   if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw Error(label + '的顶层必须是 JSON 对象。');
+    throw new LocalizedError(msg(label.en + ' must contain a top-level JSON object.', label.zh + '的顶层必须是 JSON 对象。'));
   return value;
 }
 
@@ -243,10 +268,10 @@ async function readOptions(): Promise<BrowserCompileOptions> {
   const readability = readabilityMode === 'default' ? undefined : readabilityMode === 'compact' ? false :
     Object.fromEntries([...readabilityInputs].map(([key, input]) => [key, input.checked]));
   const [names, entryProfile, operatorProfile, operatorDecisions] = await Promise.all([
-    readJsonOption('names-overlay', '命名 Alias'),
-    readJsonOption('entry-profile', '入口 Profile'),
-    readJsonOption('operator-profile', '算子观测 Profile'),
-    readJsonOption('operator-decisions', '人工复核 Decisions'),
+    readJsonOption('names-overlay', msg("Naming aliases", "命名 Alias")),
+    readJsonOption('entry-profile', msg("Entry profile", "入口 Profile")),
+    readJsonOption('operator-profile', msg("Operator observation profile", "算子观测 Profile")),
+    readJsonOption('operator-decisions', msg("Review decisions", "人工复核 Decisions")),
   ]);
   return {
     simplify: optimizationMode !== 'baseline',
@@ -258,7 +283,7 @@ async function readOptions(): Promise<BrowserCompileOptions> {
     vsync: byId<HTMLInputElement>('vsync').checked,
     readability,
     sparseTextures: byId<HTMLInputElement>('sparse-textures').checked,
-    trimTextures: numberOption('trim-textures', 'Alpha 裁剪阈值', 0, 255),
+    trimTextures: numberOption('trim-textures', msg("Alpha trimming threshold", "Alpha 裁剪阈值"), 0, 255),
     lift: byId<HTMLSelectElement>('lift').value as 'off' | 'bones',
     collision: byId<HTMLSelectElement>('collision').value as 'off' | 'analytic',
     csharpHotspots: byId<HTMLInputElement>('csharp-hotspots').checked,
@@ -271,7 +296,7 @@ async function readOptions(): Promise<BrowserCompileOptions> {
     allowReviewedDeviations: byId<HTMLInputElement>('allow-reviewed-deviations').checked,
     names,
     entryProfile,
-    zipLevel: numberOption('zip-level', 'ZIP 压缩级别', 0, 9),
+    zipLevel: numberOption('zip-level', msg("ZIP compression level", "ZIP 压缩级别"), 0, 9),
   };
 }
 
@@ -302,7 +327,7 @@ function positionOptionHelp(control: HTMLElement): void {
 }
 
 function showOptionHelp(control: HTMLElement): void {
-  const help = optionHelp[control.id];
+  const help = activeHelp()[control.id];
   if (!help) {
     hideOptionHelp();
     return;
@@ -322,15 +347,15 @@ function showOptionHelp(control: HTMLElement): void {
 
 function installOptionHelp(): void {
   for (const control of optionControls) {
-    const help = optionHelp[control.id];
+    const help = activeHelp()[control.id];
     const label = control.closest('label');
-    if (!help || !label) throw Error('缺少编译选项说明：' + control.id);
+    if (!help || !label) throw Error('Missing compiler option help: ' + control.id);
     label.classList.add('has-tooltip');
     const description = document.createElement('span');
     description.className = 'sr-only';
-    description.lang = 'zh-CN';
+    description.lang = language;
     description.id = control.id + '-help';
-    description.textContent = help.title + '：' + help.body;
+    description.textContent = help.title + ': ' + help.body;
     label.after(description);
     const describedBy = (control.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
     describedBy.push(description.id);
@@ -348,6 +373,33 @@ function installOptionHelp(): void {
 }
 
 installOptionHelp();
+
+function renderLanguage(): void {
+  applyStaticTranslations(language);
+  languageSelect.value = language;
+  tooltip.lang = language;
+  for (const option of readabilityOptions) {
+    const text = readabilityText.get(option.key)!;
+    text.title.data = language === 'zh-CN' ? option.label : option.labelEn;
+    text.hint.textContent = option.key + ' · ' + (language === 'zh-CN' ? option.hint : option.hintEn);
+  }
+  for (const control of optionControls) {
+    const help = activeHelp()[control.id];
+    const description = byId(control.id + '-help');
+    description.lang = language;
+    description.textContent = help.title + ': ' + help.body;
+  }
+  status.textContent = localize(lastStatus);
+  progressStage.textContent = localize(lastProgress);
+  if (lastError) errorBox.querySelector('p')!.textContent = localize(lastError);
+  hideOptionHelp();
+}
+languageSelect.addEventListener('change', () => {
+  language = languageSelect.value === 'zh-CN' ? 'zh-CN' : 'en';
+  try { window.localStorage.setItem('tw2gd-language', language); } catch { /* Storage may be disabled. */ }
+  renderLanguage();
+});
+renderLanguage();
 window.addEventListener('resize', () => {
   if (tooltipControl) positionOptionHelp(tooltipControl);
 });
@@ -368,7 +420,7 @@ try {
     const message = event.data;
     if (message.id !== request) return;
     if (message.type === 'progress') {
-      const text = message.message || '正在编译…';
+      const text = msg(message.message || 'Compiling…', message.messageZh || message.message || '正在编译…');
       setProgress(message.value || 0, text);
       setStatus(text, true);
     } else finish(message);
@@ -376,16 +428,16 @@ try {
   worker.onerror = event => {
     worker?.terminate();
     worker = null;
-    fail('编译 Worker 意外停止：' + (event.message || '请刷新页面后重试。'));
+    fail(msg('Compiler Worker stopped unexpectedly: ' + (event.message || 'Refresh the page and try again.'), '编译 Worker 意外停止：' + (event.message || '请刷新页面后重试。')));
   };
 } catch (error: any) {
-  showError('无法启动浏览器编译器：' + String(error?.message || error) + '。请通过 HTTP(S) 打开页面，不要直接双击 HTML 文件。');
+  showError(msg('Unable to start the browser compiler: ' + String(error?.message || error) + '. Open via HTTP(S), not by double-clicking the HTML file.', '无法启动浏览器编译器：' + String(error?.message || error) + '。请通过 HTTP(S) 打开页面，不要直接双击 HTML 文件。'));
 }
 
 if (location.protocol === 'file:') {
   worker?.terminate();
   worker = null;
-  showError('请通过本地 HTTP 服务器或 GitHub Pages 打开页面；file:// 通常不允许启动 module Worker。');
+  showError(msg('Open via a local HTTP server or GitHub Pages; file:// usually cannot start a module Worker.', '请通过本地 HTTP 服务器或 GitHub Pages 打开页面；file:// 通常不允许启动 module Worker。'));
 }
 
 optionsRoot.addEventListener('input', handleOptionChange);
@@ -427,8 +479,8 @@ compileButton.addEventListener('click', async () => {
   download = null;
   resultPanel.hidden = true;
   clearError();
-  setProgress(0, '正在读取本地文件与配置…');
-  setStatus('正在读取本地文件与配置…', true);
+  setProgress(0, msg("Reading local file and configuration…", "正在读取本地文件与配置…"));
+  setStatus(msg("Reading local file and configuration…", "正在读取本地文件与配置…"), true);
   updateButtons();
   const id = ++request;
   try {
@@ -436,10 +488,13 @@ compileButton.addEventListener('click', async () => {
     if (id !== request) return;
     const options = await readOptions();
     if (id !== request) return;
-    setStatus('已启动本地 Worker，等待编译进度…', true);
+    setStatus(msg("Local Worker started. Waiting for compilation progress…", "已启动本地 Worker，等待编译进度…"), true);
     worker.postMessage({id, type: 'compile', buffer, options}, [buffer]);
   } catch (error: any) {
-    if (id === request) fail('读取或启动编译失败：' + String(error?.message || error));
+    if (id === request) {
+      const detail: Message = error instanceof LocalizedError ? error.localized : msg(String(error?.message || error), String(error?.message || error));
+      fail(msg('Could not read the file or start compilation: ' + detail.en, '读取或启动编译失败：' + detail.zh));
+    }
   }
 });
 
@@ -454,7 +509,7 @@ downloadButton.addEventListener('click', () => {
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  setStatus('已开始下载 ' + downloadName);
+  setStatus(msg('Downloading ' + downloadName, '已开始下载 ' + downloadName));
 });
 
 updateButtons();

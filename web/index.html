@@ -1,25 +1,28 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="在浏览器本地把 Scratch 3 SB3 编译为可编辑的 Godot 4 工程。">
+  <meta name="description" content="Compile Scratch 3 SB3 files into editable Godot 4 projects locally in your browser.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; worker-src 'self'; child-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>tw2gd · Scratch 到 Godot</title>
+  <title>tw2gd · Scratch to Godot</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./assets/styles.css">
 </head>
 <body>
   <main class="shell">
     <header class="hero">
-      <p class="eyebrow">TW2GD / LOCAL COMPILER</p>
-      <h1>把 Scratch 带回<br><span>可编辑的 Godot。</span></h1>
-      <p class="lede">选择一个 <strong>.sb3</strong>，在当前浏览器里编译成 Godot 4 工程，再下载 ZIP。没有上传步骤，也没有黑箱服务。</p>
-      <ul class="badges" aria-label="特性">
-        <li>本地编译</li>
+      <div class="hero-tools">
+        <p class="eyebrow">TW2GD / LOCAL COMPILER</p>
+        <label class="language-select"><span>Language</span><select id="language" aria-label="Language"><option value="en" lang="en">English</option><option value="zh-CN" lang="zh-CN">简体中文</option></select></label>
+      </div>
+      <h1>Bring Scratch into<br><span>editable Godot.</span></h1>
+      <p class="lede">Choose an <strong>.sb3</strong> project, compile it into a Godot 4 project in your browser, and download the ZIP. No uploads. No black-box service.</p>
+      <ul class="badges" aria-label="Features">
+        <li>Local compilation</li>
         <li>Godot 4</li>
-        <li>可编辑 GDScript</li>
-        <li>高级参数可调</li>
+        <li>Editable GDScript</li>
+        <li>Advanced configuration</li>
         <li>Build <span id="build-version">{{TW2GD_BUILD_VERSION}}</span></li>
       </ul>
     </header>
@@ -27,91 +30,91 @@
     <section class="panel" aria-labelledby="compile-title">
       <div class="section-heading">
         <span class="step">01</span>
-        <div><h2 id="compile-title">选择项目</h2><p>Scratch 3 项目 · 单个 SB3 文件</p></div>
+        <div><h2 id="compile-title">Choose a project</h2><p>Scratch 3 project · One SB3 file</p></div>
       </div>
       <div id="dropzone" class="dropzone" role="button" tabindex="0" aria-disabled="false" aria-describedby="drop-help">
         <input id="file-input" type="file" accept=".sb3,application/x-scratch-project" hidden>
         <span class="upload-mark" aria-hidden="true">↥</span>
-        <strong>把 .sb3 拖到这里</strong>
-        <span id="drop-help">或点击选择文件 · 文件只在你的浏览器中读取</span>
+        <strong>Drop your .sb3 here</strong>
+        <span id="drop-help">Or click to select a file · Read only in your browser</span>
       </div>
       <p id="file-meta" class="file-meta" hidden></p>
 
       <div id="options-root">
-        <p class="option-note help-note">将鼠标悬浮或键盘聚焦到任意选项，查看用途、默认值、CLI 对应参数及兼容性说明。</p>
+        <p class="option-note help-note">Hover over or focus any option to view its purpose, default value, CLI equivalent, and compatibility notes.</p>
         <details class="options">
-          <summary>基础输出选项 <span>优化、可读性与源码信息</span></summary>
+          <summary>Basic output options <span>Optimization, readability and source information</span></summary>
           <div class="options-body">
             <div class="option-grid">
-              <label class="check-option"><input id="vsync" data-option type="checkbox" checked><span>启用垂直同步<small>对应 CLI 的默认 vsync；关闭即 --no-vsync</small></span></label>
-              <label class="field-option"><span>优化预设</span><select id="optimization" data-option><option value="optimized">优化（默认）</option><option value="baseline">基线（--baseline）</option><option value="custom">自定义两个优化开关</option></select></label>
-              <label class="field-option"><span>可读性预设</span><select id="readability-preset" data-option><option value="default">可读（默认）</option><option value="compact">紧凑（--compact）</option><option value="custom">自定义 17 项开关</option></select></label>
-              <label class="check-option"><input id="source-bound" data-option type="checkbox"><span>源码绑定模式<small>保留原始 IR 身份，关闭部分优化</small></span></label>
-              <label class="check-option"><input id="include-ir" data-option type="checkbox"><span>附带 tw-ir.json<small>包含源项目数据，对应 --ir</small></span></label>
+              <label class="check-option"><input id="vsync" data-option type="checkbox" checked><span>Enable vertical sync<small>CLI default vsync; disable with --no-vsync</small></span></label>
+              <label class="field-option"><span>Optimization preset</span><select id="optimization" data-option><option value="optimized">Optimized (default)</option><option value="baseline">Baseline (--baseline)</option><option value="custom">Customize both optimizations</option></select></label>
+              <label class="field-option"><span>Readability preset</span><select id="readability-preset" data-option><option value="default">Readable (default)</option><option value="compact">Compact (--compact)</option><option value="custom">Customize all 17 options</option></select></label>
+              <label class="check-option"><input id="source-bound" data-option type="checkbox"><span>Source-bound mode<small>Preserve original IR identity and disable some optimizations</small></span></label>
+              <label class="check-option"><input id="include-ir" data-option type="checkbox"><span>Include tw-ir.json<small>Include source project data; equivalent to --ir</small></span></label>
             </div>
             <div id="optimization-custom" class="suboptions" hidden>
-              <strong>自定义优化</strong>
+              <strong>Custom optimization</strong>
               <div class="option-grid">
-                <label class="check-option"><input id="numeric-parameters" data-option type="checkbox" checked><span>数值参数特化<small>profile.numericParameters</small></span></label>
-                <label class="check-option"><input id="literal-repeat" data-option type="checkbox" checked><span>常量循环次数简化<small>profile.literalRepeat</small></span></label>
+                <label class="check-option"><input id="numeric-parameters" data-option type="checkbox" checked><span>Numeric parameter specialization<small>profile.numericParameters</small></span></label>
+                <label class="check-option"><input id="literal-repeat" data-option type="checkbox" checked><span>Constant repeat simplification<small>profile.literalRepeat</small></span></label>
               </div>
             </div>
           </div>
         </details>
 
         <details class="options advanced">
-          <summary>高级编译选项 <span>实验后端、原生算子、JSON 配置与全部可读性开关</span></summary>
+          <summary>Advanced compiler options <span>Experimental backends, native operators, JSON profiles and all readability options</span></summary>
           <div class="options-body advanced-stack">
-            <p class="option-note">这些开关直接映射到生产编译器。实验选项可能改变输出或要求额外运行时；不兼容的组合会返回明确错误，不会静默忽略。</p>
+            <p class="option-note">These options map directly to the production compiler. Experimental options may change output or require an additional runtime. Incompatible combinations produce explicit errors rather than being silently ignored.</p>
             <section class="option-section" aria-labelledby="generation-title">
-              <h3 id="generation-title">生成、纹理与下载</h3>
+              <h3 id="generation-title">Generation, textures and download</h3>
               <div class="option-grid">
-                <label class="field-option"><span>Bone 提升（--lift）</span><select id="lift" data-option><option value="off">关闭</option><option value="bones">bones（实验）</option></select></label>
-                <label class="field-option"><span>碰撞模式（--collision）</span><select id="collision" data-option><option value="off">关闭</option><option value="analytic">analytic（实验）</option></select></label>
-                <label class="check-option"><input id="sparse-textures" data-option type="checkbox"><span>稀疏 PNG 纹理<small>--sparse-textures，降低稀疏造型显存占用</small></span></label>
-                <label class="field-option"><span>Alpha 裁剪阈值</span><input id="trim-textures" data-option type="number" min="0" max="255" step="1" value="0"><small>0–1 关闭；2–255 启用 --trim-textures</small></label>
-                <label class="check-option"><input id="csharp-hotspots" data-option type="checkbox"><span>C# 数值热点<small>--csharp-hotspots，生成 C# 工程而非编译它</small></span></label>
-                <label class="check-option"><input id="coverage-probe" data-option type="checkbox"><span>覆盖率探针<small>--coverage-probe，输出验证专用插桩工程</small></span></label>
-                <label class="field-option"><span>ZIP 压缩级别</span><input id="zip-level" data-option type="number" min="0" max="9" step="1" value="6"><small>0 为 STORE；1–9 为 DEFLATE，默认 6</small></label>
+                <label class="field-option"><span>Bone lifting (--lift)</span><select id="lift" data-option><option value="off">Off</option><option value="bones">bones (experimental)</option></select></label>
+                <label class="field-option"><span>Collision mode (--collision)</span><select id="collision" data-option><option value="off">Off</option><option value="analytic">analytic (experimental)</option></select></label>
+                <label class="check-option"><input id="sparse-textures" data-option type="checkbox"><span>Sparse PNG textures<small>--sparse-textures; reduce VRAM usage for sparse costumes</small></span></label>
+                <label class="field-option"><span>Alpha trimming threshold</span><input id="trim-textures" data-option type="number" min="0" max="255" step="1" value="0"><small>0–1: off; 2–255: enable --trim-textures</small></label>
+                <label class="check-option"><input id="csharp-hotspots" data-option type="checkbox"><span>C# numeric hotspots<small>--csharp-hotspots; generate a C# project without compiling it</small></span></label>
+                <label class="check-option"><input id="coverage-probe" data-option type="checkbox"><span>Coverage probes<small>--coverage-probe; generate an instrumented project for verification</small></span></label>
+                <label class="field-option"><span>ZIP compression level</span><input id="zip-level" data-option type="number" min="0" max="9" step="1" value="6"><small>0: STORE; 1–9: DEFLATE; default 6</small></label>
               </div>
             </section>
 
             <details class="option-group">
-              <summary>17 项可读性与代码生成开关 <span>选择上方“自定义”后可逐项修改</span></summary>
-              <p class="option-note">对应 --readable-KEY / --no-readable-KEY。nativeTypedArithmetic 默认关闭；其余默认开启。</p>
+              <summary>17 readability and code generation options <span>Select Custom above to edit each option</span></summary>
+              <p class="option-note">Equivalent to --readable-KEY / --no-readable-KEY. nativeTypedArithmetic is off by default; all others are on.</p>
               <div id="readability-options" class="readability-grid"></div>
             </details>
 
             <details class="option-group">
-              <summary>原生算子与函数 <span>probe / guarded / trial</span></summary>
+              <summary>Native operators and functions <span>probe / guarded / trial</span></summary>
               <div class="option-grid">
-                <label class="field-option"><span>算子模式（--operators）</span><select id="operator-mode" data-option><option value="off">off</option><option value="probe">probe</option><option value="guarded">guarded</option><option value="trial">trial</option></select></label>
-                <label class="field-option"><span>函数模式（--functions）</span><select id="function-mode" data-option><option value="inherit">跟随算子模式（默认）</option><option value="off">off</option><option value="probe">probe</option><option value="guarded">guarded</option><option value="trial">trial</option></select></label>
-                <label class="check-option"><input id="allow-reviewed-deviations" data-option type="checkbox"><span>允许已审差异<small>--allow-reviewed-deviations，仅用于人工复核流程</small></span></label>
+                <label class="field-option"><span>Operator mode (--operators)</span><select id="operator-mode" data-option><option value="off">off</option><option value="probe">probe</option><option value="guarded">guarded</option><option value="trial">trial</option></select></label>
+                <label class="field-option"><span>Function mode (--functions)</span><select id="function-mode" data-option><option value="inherit">Inherit operator mode (default)</option><option value="off">off</option><option value="probe">probe</option><option value="guarded">guarded</option><option value="trial">trial</option></select></label>
+                <label class="check-option"><input id="allow-reviewed-deviations" data-option type="checkbox"><span>Allow reviewed deviations<small>--allow-reviewed-deviations; for manual review only</small></span></label>
               </div>
               <div class="json-grid">
-                <label class="file-option"><span>算子观测 Profile（--operator-profile）</span><input id="operator-profile" data-option type="file" accept=".json,application/json"><small>trial 模式必需；必须与当前 SB3 匹配</small></label>
-                <label class="file-option"><span>人工复核 Decisions（--review-decisions）</span><input id="operator-decisions" data-option type="file" accept=".json,application/json"><small>仅 trial 模式可用</small></label>
+                <label class="file-option"><span>Operator observation profile (--operator-profile)</span><input id="operator-profile" data-option type="file" accept=".json,application/json"><small>Required in trial mode; must match the current SB3</small></label>
+                <label class="file-option"><span>Review decisions (--review-decisions)</span><input id="operator-decisions" data-option type="file" accept=".json,application/json"><small>Available only in trial mode</small></label>
               </div>
             </details>
 
             <details class="option-group">
-              <summary>JSON 命名与入口配置 <span>本地读取，单文件最大 4 MB</span></summary>
+              <summary>JSON naming and entry profiles <span>Read locally; max 4 MB per file</span></summary>
               <div class="json-grid">
-                <label class="file-option"><span>命名 Alias（--names）</span><input id="names-overlay" data-option type="file" accept=".json,application/json"><small>变量、过程及参数的可复核命名覆盖</small></label>
-                <label class="file-option"><span>入口 Profile（--entry-profile）</span><input id="entry-profile" data-option type="file" accept=".json,application/json"><small>自动启用源码绑定，并必须匹配当前 SB3</small></label>
+                <label class="file-option"><span>Naming aliases (--names)</span><input id="names-overlay" data-option type="file" accept=".json,application/json"><small>Reviewable naming overrides for variables, procedures and parameters</small></label>
+                <label class="file-option"><span>Entry profile (--entry-profile)</span><input id="entry-profile" data-option type="file" accept=".json,application/json"><small>Auto-enables source-bound mode; must match the current SB3</small></label>
               </div>
             </details>
           </div>
         </details>
       </div>
 
-      <button id="compile" class="primary" type="button" disabled>编译并生成 ZIP <span aria-hidden="true">→</span></button>
+      <button id="compile" class="primary" type="button" disabled>Compile and generate ZIP <span aria-hidden="true">→</span></button>
       <div id="progress-panel" class="progress-panel" hidden>
-        <div class="progress-meta"><span id="progress-stage">准备中…</span><span id="progress-percent">0%</span></div>
-        <progress id="compile-progress" max="100" value="0" aria-label="编译进度">0%</progress>
+        <div class="progress-meta"><span id="progress-stage">Preparing…</span><span id="progress-percent">0%</span></div>
+        <progress id="compile-progress" max="100" value="0" aria-label="Compilation progress">0%</progress>
       </div>
-      <p id="status" class="status" role="status" aria-live="polite">等待选择一个 Scratch 3 项目。</p>
+      <p id="status" class="status" role="status" aria-live="polite">Waiting for a Scratch 3 project.</p>
       <div id="error" class="message error" role="alert" hidden>
         <p></p>
         <ul id="diagnostics"></ul>
@@ -121,28 +124,28 @@
     <section id="result" class="panel result" aria-labelledby="result-title" hidden>
       <div class="section-heading">
         <span class="step">02</span>
-        <div><h2 id="result-title">下载工程</h2><p>解压到新目录，用 Godot 4 打开 project.godot</p></div>
+        <div><h2 id="result-title">Download project</h2><p>Extract into a new directory and open project.godot in Godot 4</p></div>
       </div>
       <dl class="summary">
-        <div><dt>角色 / 舞台</dt><dd id="result-targets">0</dd></div>
-        <div><dt>生成文件</dt><dd id="result-files">0</dd></div>
-        <div><dt>ZIP 大小</dt><dd id="result-size">0 B</dd></div>
+        <div><dt>Sprites / stage</dt><dd id="result-targets">0</dd></div>
+        <div><dt>Generated files</dt><dd id="result-files">0</dd></div>
+        <div><dt>ZIP size</dt><dd id="result-size">0 B</dd></div>
       </dl>
-      <button id="download" class="primary download" type="button" disabled>下载 Godot 工程 .zip <span aria-hidden="true">↓</span></button>
+      <button id="download" class="primary download" type="button" disabled>Download Godot project .zip <span aria-hidden="true">↓</span></button>
     </section>
 
     <section class="notes" aria-labelledby="notes-title">
-      <h2 id="notes-title">下载前，先看这三点</h2>
+      <h2 id="notes-title">Three things to know before downloading</h2>
       <div class="note-grid">
-        <article><h3>本地优先</h3><p>SB3 在当前页面的 Web Worker 中编译，JSON 配置也只在本地读取；页面不提供上传接口。GitHub Pages 只托管这些静态文件。</p></article>
-        <article><h3>兼容范围</h3><p>仅覆盖仓库已实现的 Scratch / TurboWarp 子集。扩展、远程资源或未支持积木会显示诊断，不会静默忽略。</p></article>
-        <article><h3>音频限制</h3><p>浏览器版本不调用 FFmpeg。MP4 / AAC 音频请先转换为 WAV、MP3 或 Ogg；PCM 及 mono IMA ADPCM WAV 可直接处理。</p></article>
+        <article><h3>Local first</h3><p>SB3 compilation runs in this page's Web Worker. JSON configuration is also read locally. The page has no upload interface. GitHub Pages only hosts these static files.</p></article>
+        <article><h3>Compatibility</h3><p>Only the Scratch / TurboWarp subset implemented in this repository is supported. Extensions, remote resources and unsupported blocks produce diagnostics rather than being silently ignored.</p></article>
+        <article><h3>Audio limitations</h3><p>The browser does not run FFmpeg. Convert MP4 / AAC audio to WAV, MP3 or Ogg first. PCM and mono IMA ADPCM WAV are supported directly.</p></article>
       </div>
-      <p class="links"><a href="https://github.com/Tartarus-Game/tw2gd" rel="noopener noreferrer">查看项目与完整文档 ↗</a><span>·</span><a href="https://godotengine.org/download/" rel="noopener noreferrer">获取 Godot 4 ↗</a></p>
+      <p class="links"><a href="https://github.com/Tartarus-Game/tw2gd" rel="noopener noreferrer">View the project and full documentation ↗</a><span>·</span><a href="https://godotengine.org/download/" rel="noopener noreferrer">Get Godot 4 ↗</a></p>
     </section>
     <footer>TW2GD <span>·</span> TurboWarp IR → editable GDScript</footer>
   </main>
-  <div id="option-tooltip" class="option-tooltip" role="tooltip" aria-hidden="true" lang="zh-CN" hidden></div>
+  <div id="option-tooltip" class="option-tooltip" role="tooltip" aria-hidden="true" lang="en" hidden></div>
   <script type="module" src="./assets/app.js"></script>
 </body>
 </html>

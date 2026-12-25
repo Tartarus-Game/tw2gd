@@ -166,3 +166,159 @@ export const optionHelp: Record<string, OptionHelp> = {...staticHelp};
 for (const option of readabilityOptions) {
   optionHelp['readability-' + option.key] = readabilityHelp[option.key];
 }
+
+/** English is the default website language; Chinese help stays available. */
+export const optionHelpEn: Record<string, OptionHelp> = {
+  "vsync": {
+    "title": "Vertical sync (vsync)",
+    "body": "Enabled by default. Godot synchronizes rendering to the monitor refresh rate to reduce tearing. Disabling this writes vsync_mode=0 (--no-vsync) and may increase tearing and CPU/GPU use. It does not change the Scratch logic clock."
+  },
+  "optimization": {
+    "title": "Optimization preset",
+    "body": "The optimized preset enables numeric parameter specialization and constant repeat simplification. Baseline (--baseline) disables both. Custom controls profile.numericParameters and profile.literalRepeat separately. Review diagnostics and replay results to validate generated output."
+  },
+  "readability-preset": {
+    "title": "Readability preset",
+    "body": "Readable enables all options except nativeTypedArithmetic. Compact (--compact) disables all 17 options. Custom adjusts them individually. CLI equivalents: --readable-KEY, --no-readable-KEY, and --readability=LIST."
+  },
+  "source-bound": {
+    "title": "Source-bound mode",
+    "body": "Preserves original IR identity and selects source-map-2 (--source-bound). Entry profiles and coverage probes enable it automatically. Do not combine with lift or C# hotspots. Use for debugging, reproduction and entry-level verification."
+  },
+  "include-ir": {
+    "title": "Include TurboWarp IR",
+    "body": "Includes tw-ir.json in the ZIP (--ir), with scripts, procedure variants, type masks, block IDs and diagnostics. This can enlarge the ZIP and reveal project structure. Enable only for analysis. The public browser UI does not offer downloads when errors are reported."
+  },
+  "numeric-parameters": {
+    "title": "Numeric parameter specialization",
+    "body": "Sets profile.numericParameters. When static analysis proves a parameter's type, the compiler uses numeric parameters to reduce runtime coercion. Optimized enables this; Baseline disables it. Independent of constant repeat simplification. Unproven calls retain compatible parameters; verify through differential replay."
+  },
+  "literal-repeat": {
+    "title": "Constant repeat simplification",
+    "body": "Sets profile.literalRepeat. Simplifies loops with a statically proven fixed repeat count, which can reduce scheduler overhead and increase output size. Dynamic counts are not treated as constants. Optimized enables this; Baseline disables it. Can be combined with numeric parameter specialization."
+  },
+  "lift": {
+    "title": "Bone lifting (--lift)",
+    "body": "Off by default. The experimental bones mode lifts bone and position procedures to reduce repeated calls and state reads. Only procedures accepted by observability analysis are eligible. Do not combine bones with source-bound mode. Compare original state traces and visuals after enabling."
+  },
+  "collision": {
+    "title": "Collision mode (--collision)",
+    "body": "Off by default, using the compatibility path. Experimental analytic collision can reduce pixel reads. Complex costumes, rotation and Pen color sensing may fall back or diverge. Compare state traces and visuals after enabling."
+  },
+  "sparse-textures": {
+    "title": "Sparse PNG textures",
+    "body": "CLI: --sparse-textures. Large sparse PNGs are divided into paged tiles; only tiles with nontransparent pixels are allocated to reduce VRAM usage. Logical dimensions and collision bounds remain unchanged. Dense small images benefit little. Paths requiring original textures, such as pen.stamp, are not packed."
+  },
+  "trim-textures": {
+    "title": "Alpha trimming threshold",
+    "body": "CLI: --trim-textures=ALPHA. Values 0–1 disable trimming; 2–255 enable it. Alpha bounding boxes and page-table cropping remove transparent edges. Higher thresholds trim more low-alpha pixels and may change edge appearance. Logical dimensions remain unchanged. Requires native asset resources; do not combine with Pen stamp."
+  },
+  "csharp-hotspots": {
+    "title": "C# numeric hotspots",
+    "body": "CLI: --csharp-hotspots. Generates HotKernels.cs and Tw2gd.csproj for synchronous numeric hotspots satisfying static constraints. The browser does not compile C#. Godot .NET and .NET SDK are required. Other hotspots remain in GDScript. Do not combine with source-bound mode."
+  },
+  "coverage-probe": {
+    "title": "Coverage probes",
+    "body": "CLI: --coverage-probe. Generates an instrumented test project and coverage-sites.json for executed entries and statements. Do not publish this project as a release build. Automatically enables source-bound mode and stays isolated from closure, operator and managed probes. Coverage does not prove behavior equivalence."
+  },
+  "zip-level": {
+    "title": "ZIP compression level",
+    "body": "Changes only the ZIP container, not GDScript. Level 0 uses STORE; levels 1–9 use DEFLATE. Default is 6. Higher levels may shrink the ZIP but require more time and memory. Compare extracted files, not ZIP bytes."
+  },
+  "operator-mode": {
+    "title": "Native operator mode",
+    "body": "CLI: --operators=off|probe|guarded|trial. off disables native operators; probe emits observations and site data; guarded uses proven or configured sites; trial requires a matching SB3 profile and can use manual review decisions. Trial does not automatically prove behavior equivalence."
+  },
+  "function-mode": {
+    "title": "Native function mode",
+    "body": "CLI: --functions. Controls native functions independently of operators. Default is inherit (operator mode); off, probe, guarded and trial are also available. Trial requires a matching SB3 profile. Review waivers cannot override invalid types or function-domain errors."
+  },
+  "allow-reviewed-deviations": {
+    "title": "Allow reviewed deviations",
+    "body": "CLI: --allow-reviewed-deviations; off by default. Allows known divergent sites explicitly accepted in manual review decisions. Does not override invalid types or domain errors, or prove unobserved sites. Read concrete counterexamples in the operator-review report first."
+  },
+  "operator-profile": {
+    "title": "Operator observation profile",
+    "body": "CLI: --operator-profile=REPORT.json. Required for trial mode, in tw2gd/operator-profile-1 format with observation counts, selected sites and SHA-256 of the source SB3. The file stays local. A mismatched source, unobserved site or rejected site produces an error."
+  },
+  "operator-decisions": {
+    "title": "Manual review decisions",
+    "body": "CLI: --review-decisions=DECISIONS.json, only with trial mode. Each review ID selects native or compat and records a reason. Selecting native for a known divergence also requires a waiver; invalid results cannot be waived. The top-level JSON must be an object, max 4 MB."
+  },
+  "names-overlay": {
+    "title": "Naming aliases",
+    "body": "CLI: --names=ALIAS.json. Overrides generated names for targets, variable IDs and procedure variants without inferring behavior. Unknown targets/IDs, duplicate names, reserved GDScript words and generated prefixes are rejected. Top-level format: { \"targets\": { ... } }; maximum 4 MB."
+  },
+  "entry-profile": {
+    "title": "Entry profile",
+    "body": "CLI: --entry-profile=FILE.json. Configures literalRepeat, foldDegrees, numericParameters and other strategies by entry ID, and enables source-bound mode. Format and source must match the current SB3. Reproduces automatic search results and emits entry-profiles.json for review. Do not combine with lift, C# hotspots or other global transforms."
+  },
+  "readability-splitAssets": {
+    "title": "Separate asset data (splitAssets)",
+    "body": "Enabled by default. Separates costume and sound metadata into asset scripts or .tres files so actor scripts are simpler and easier to edit. Disabling can inline data into other outputs. Works with nativeAssetResources to choose the asset form."
+  },
+  "readability-formatData": {
+    "title": "Format data (formatData)",
+    "body": "Enabled by default. Formats generated variable, list and data literals without changing their values or order. Disabling reduces whitespace and file size but can create hard-to-review long data lines. Does not change Scratch list indexing."
+  },
+  "readability-wrapExpressions": {
+    "title": "Wrap expressions (wrapExpressions)",
+    "body": "Enabled by default. Wraps long expressions at valid GDScript grouping delimiters without changing strings, comments or literals. Disabling yields fewer but possibly very long lines. Source maps reflect wrapped line positions."
+  },
+  "readability-sourceMap": {
+    "title": "Generate source map (sourceMap)",
+    "body": "Enabled by default. Emits source-map.json mapping generated positions back to targets, entries and block IDs for debugging and review. Disabling omits the file and shrinks the output. Source-bound mode uses source-map-2."
+  },
+  "readability-contextFreeProcedures": {
+    "title": "Context-free procedures (contextFreeProcedures)",
+    "body": "Enabled by default. Reduces dependence on caller context where possible, removing hidden state and redundant argument passing. Procedures without enough evidence retain their calling convention. This does not make every custom block pure."
+  },
+  "readability-mathHelpers": {
+    "title": "Math helpers (mathHelpers)",
+    "body": "Enabled by default. Extracts reusable Scratch-compatible math helpers instead of repeating coercion at every call site. Disabling may inline more code. When sMathClass is also enabled, helpers are grouped in the sMath namespace."
+  },
+  "readability-typedState": {
+    "title": "Typed state (typedState)",
+    "body": "Enabled by default. Uses more specific GDScript types where static analysis proves types, reducing Variant conversions for variables and actor state. Insufficient evidence keeps compatible types. Independent of nativeTypedArithmetic."
+  },
+  "readability-commandProcedures": {
+    "title": "Command procedures (commandProcedures)",
+    "body": "Enabled by default. Organizes generated statements using an imperative procedure layout for clearer code and call boundaries. Disabling restores the old layout and may change byte comparisons. Verify behavior by differential replay, not code shape alone."
+  },
+  "readability-collapseCasts": {
+    "title": "Collapse casts (collapseCasts)",
+    "body": "Enabled by default. Removes provably redundant casts such as cast.toNumber and cast.toBoolean to reduce runtime overhead. Retains conversions where needed for special numbers, string coercion and procedure calls. Entry profiles can override this per entry."
+  },
+  "readability-arithmeticHelpers": {
+    "title": "Arithmetic helpers (arithmeticHelpers)",
+    "body": "Enabled by default. Extracts reusable helpers for Scratch/GDScript differences in division, modulo and precision. Disabling may inline more expressions. Verify independently when using native arithmetic."
+  },
+  "readability-numericArguments": {
+    "title": "Numeric arguments (numericArguments)",
+    "body": "Enabled by default. Parameters use float when all call sites are numeric, reducing conversions. Without a global proof, parameters retain Variant. Entry profiles can override this by procedure signature key."
+  },
+  "readability-foldDegrees": {
+    "title": "Fold degree constants (foldDegrees)",
+    "body": "Enabled by default. Folds provable degree calculations and direction constants to avoid repeated trigonometry and normalization. Dynamic directions, randomness and unmodeled effects prevent folding. Entry profiles can adjust this option."
+  },
+  "readability-sMathClass": {
+    "title": "sMath namespace (sMathClass)",
+    "body": "Enabled by default. Groups compatibility helpers such as number, add and sin_deg under sMath to avoid conflicts with GDScript global functions. Disabling uses older global names without changing Scratch conversion rules."
+  },
+  "readability-signalBroadcasts": {
+    "title": "Native broadcast signals (signalBroadcasts)",
+    "body": "Enabled by default. Concurrent projects get a native Godot signal bus and events.gd for the broadcast catalog, reducing string lookups. Simple projects may not need the scheduler. Disabling retains the older broadcast path. Compare broadcast ordering and clone behavior."
+  },
+  "readability-nativeInputMap": {
+    "title": "Native InputMap (nativeInputMap)",
+    "body": "Enabled by default. Generates Godot InputMap actions and INPUT_ACTIONS based on project keys, editable in Godot. Disabling uses compatibility input reading. Test special keys, Unicode and multiple input devices."
+  },
+  "readability-nativeAssetResources": {
+    "title": "Native asset resources (nativeAssetResources)",
+    "body": "Enabled by default. Generates editor-visible .tres resources used by sparse textures and Alpha trimming. Disabling falls back to GDScript asset data. Missing or unsupported assets produce diagnostics instead of being silently skipped."
+  },
+  "readability-nativeTypedArithmetic": {
+    "title": "Native typed arithmetic (nativeTypedArithmetic)",
+    "body": "Experimental and disabled by default. Proven sites can use native GDScript numeric operations and types, potentially improving performance. Floating-point values, divide-by-zero, NaN, Infinity and coercion boundaries require careful testing. Enable site by site alongside profiles, counterexample review and complete replay."
+  }
+};

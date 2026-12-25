@@ -14,13 +14,20 @@ function report(id: number, progress: CompileProgress, previous: number): number
   const fraction = progress.total > 0 ? Math.max(0, Math.min(1, progress.completed / progress.total)) : 0;
   const value = Math.max(previous, Math.min(100, start + (end - start) * fraction));
   const count = progress.total > 0 ? `（${Math.min(progress.completed, progress.total)}/${progress.total}）` : '';
-  const messages = {
+  const messagesZh = {
     parse: '正在解析 SB3 并降低为 TurboWarp IR…',
     targets: `正在生成角色、资产与 GDScript${count}…`,
     runtime: `正在装配 Godot 运行时${count}…`,
     zip: `正在压缩 ZIP（${Math.round(progress.completed)}%）…`,
   };
-  scope.postMessage({id, type: 'progress', value, message: messages[progress.phase]});
+  const countEn = progress.total > 0 ? ` (${Math.min(progress.completed, progress.total)}/${progress.total})` : '';
+  const messagesEn = {
+    parse: 'Parsing SB3 and lowering to TurboWarp IR…',
+    targets: `Generating sprites, assets and GDScript${countEn}…`,
+    runtime: `Assembling the Godot runtime${countEn}…`,
+    zip: `Compressing ZIP (${Math.round(progress.completed)}%)…`,
+  };
+  scope.postMessage({id, type: 'progress', value, message: messagesEn[progress.phase], messageZh: messagesZh[progress.phase]});
   return value;
 }
 
