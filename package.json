@@ -17,7 +17,10 @@
     "fixtures": "node scripts/fetch-fixtures.ts",
     "test": "node --test test/*.test.ts",
     "demo": "node src/cli.ts examples/demo.sb3 build/demo",
-    "lab": "node src/lab/run.ts"
+    "lab": "node src/lab/run.ts",
+    "entry-lab": "node src/lab/entry.ts",
+    "entry-replay": "node src/lab/entry-replay.ts",
+    "coverage-corpus": "node src/lab/coverage-corpus.ts"
   },
   "dependencies": {
     "@turbowarp/jszip": "^4.0.0",

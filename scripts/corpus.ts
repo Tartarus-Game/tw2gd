@@ -18,7 +18,7 @@ const projects = [
 ];
 
 function godot(dir, ...args) {
-  const result = spawnSync(process.env.GODOT || 'godot', ['--headless', '--path', dir, ...args], {
+  const result = spawnSync(process.env.GODOT || 'godot', ['--headless', '--audio-driver', 'Dummy', '--path', dir, ...args], {
     encoding: 'utf8',
     timeout: 90000,
     maxBuffer: 16 * 1024 * 1024,

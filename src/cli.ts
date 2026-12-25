@@ -10,9 +10,9 @@ async function main() {
   if (
     !input ||
     !out ||
-    options.some((x) => !['--ir', '--baseline', '--no-vsync', '--sparse-textures', '--csharp-hotspots','--compact','--readable','--allow-reviewed-deviations'].includes(x) && !/^--trim-textures(?:=\d+)?$/.test(x) && !/^--(?:no-)?readable-|^--readability=|^--names=|^--operators=|^--functions=|^--operator-profile=|^--review-decisions=|^--lift=|^--collision=/.test(x))
+    options.some((x) => !['--ir', '--baseline', '--no-vsync', '--sparse-textures', '--csharp-hotspots','--compact','--readable','--allow-reviewed-deviations','--coverage-probe','--source-bound'].includes(x) && !/^--trim-textures(?:=\d+)?$/.test(x) && !/^--(?:no-)?readable-|^--readability=|^--names=|^--operators=|^--functions=|^--operator-profile=|^--review-decisions=|^--lift=|^--collision=|^--entry-profile=/.test(x))
   )
-    throw Error('Usage: tw2gd INPUT.sb3 NEW_DIRECTORY [--ir] [--baseline] [--no-vsync] [--sparse-textures] [--trim-textures[=ALPHA]] [--lift=off|bones] [--collision=off|analytic] [--csharp-hotspots] [--compact|--readable|--readability='+keys.join(',')+'] [--[no-]readable-KEY] [--names=ALIAS.json] [--operators=off|probe|guarded|trial] [--functions=off|probe|guarded|trial] [--operator-profile=REPORT.json] [--review-decisions=DECISIONS.json] [--allow-reviewed-deviations]');
+    throw Error('Usage: tw2gd INPUT.sb3 NEW_DIRECTORY [--ir] [--baseline] [--no-vsync] [--sparse-textures] [--trim-textures[=ALPHA]] [--lift=off|bones] [--collision=off|analytic] [--csharp-hotspots] [--compact|--readable|--readability='+keys.join(',')+'] [--[no-]readable-KEY] [--names=ALIAS.json] [--operators=off|probe|guarded|trial] [--functions=off|probe|guarded|trial] [--operator-profile=REPORT.json] [--review-decisions=DECISIONS.json] [--allow-reviewed-deviations] [--source-bound] [--entry-profile=FILE.json] [--coverage-probe]');
   const aliases=options.find(x=>x.startsWith('--names='));
   const operators=options.find(x=>x.startsWith('--operators='));
   const functions=options.find(x=>x.startsWith('--functions='));
@@ -22,6 +22,7 @@ async function main() {
   const collisionOption=options.find(x=>x.startsWith('--collision='));
   const trimOption=options.find(x=>x.startsWith('--trim-textures'));
   const trimTextures=trimOption?Number(trimOption.split('=')[1]||2):0;
+  const entryProfile=options.find(x=>x.startsWith('--entry-profile='));
   const result = await compile(await fs.readFile(input), {
     simplify: !options.includes('--baseline'),
     sparseTextures: options.includes('--sparse-textures'),
@@ -37,6 +38,9 @@ async function main() {
     operatorProfile:operatorProfile?JSON.parse(await fs.readFile(operatorProfile.slice(19),'utf8')):undefined,
     names:aliases?JSON.parse(await fs.readFile(aliases.slice(8),'utf8')):undefined,
     csharpHotspots: options.includes('--csharp-hotspots'),
+    coverageProbe:options.includes('--coverage-probe'),
+    sourceBound:options.includes('--source-bound'),
+    entryProfile: entryProfile?JSON.parse(await fs.readFile(entryProfile.slice('--entry-profile='.length),'utf8')):undefined,
   });
   const { ir } = result;
   if (options.includes('--ir')) result.files.set('tw-ir.json', JSON.stringify(ir, null, 2) + '\n');

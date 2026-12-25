@@ -13,6 +13,10 @@ import {sparseTexture} from './sparse-textures.ts';
 import { broadcastCatalog, signalBus, inputCatalog, inputSettings } from './events.ts';
 import { resolveNames } from './names.ts';
 import { stateTypes } from './analysis.ts';
+import { analyzeEffects } from './ir-effects.ts';
+import { entryProfiles } from './entry-profiles.ts';
+import { controlFlow } from './control-flow.ts';
+import { planCoverage, coverageRuntime } from './coverage.ts';
 import { resolveReadability } from './readability.ts';
 import { actor, assetSource, bindings, symbols } from './backend.ts';
 import { analyzeObservability } from './lift-bones.ts';
@@ -44,14 +48,28 @@ async function emit(source, options: Record<string, any> = {}) {
   if (!['off', 'analytic'].includes(collisionMode)) throw Error('Invalid collision mode: ' + collisionMode);
   const operators=operatorSettings(options,source.sourceHash);
   const readability = resolveReadability(options.readability);
-  const sourceMap = {format:"tw2gd/source-map-1",readability,actors:[]};
+  // Optimized emission remains the default. Source-bound maps, profiles and
+  // coverage deliberately use original IR without statement-moving transforms.
+  const sourceBound = Boolean(options.sourceBound || options.entryProfile || options.coverageProbe);
+  const sourceMap = sourceBound
+    ? {format:"tw2gd/source-map-2",source:source.sourceHash,readability,actors:[]}
+    // source-map-1 predates nativeTypedArithmetic; keep ordinary optimized
+    // output byte-compatible while v2 records the complete per-entry policy.
+    : {format:"tw2gd/source-map-1",readability:Object.fromEntries(Object.entries(readability).filter(([key])=>key!=='nativeTypedArithmetic')),actors:[]};
   const ir = { ...source.ir, errors: [...source.ir.errors] };
   const files = new Map();
   const sortedTargets = ir.targets.slice().sort((a, b) => Number(b.stage) - Number(a.stage));
-  const targets = (!options.probe && !operators.enabled && readability.collapseCasts)
+  if(options.coverageProbe&&(options.csharpHotspots||options.probe||operators.mode==='probe'||operators.functionMode==='probe'))
+    throw Error('Coverage probe must be isolated from closure, operator and managed probes');
+  if(sourceBound&&liftMode!=='off')throw Error('Source-bound emission cannot be combined with lift transforms');
+  if(sourceBound&&options.csharpHotspots)throw Error('Source-bound emission cannot be combined with managed hotspots');
+  const targets = (!sourceBound && !options.probe && !operators.enabled && readability.collapseCasts)
     ? specializeProcedures(sortedTargets) : sortedTargets;
+  const coverage=options.coverageProbe&&!ir.errors.length?planCoverage(targets,source.sourceHash):null;
+  const perEntry=sourceBound?entryProfiles(targets,source.sourceHash,profile,readability,options.entryProfile):null;
   const externallyObserved = liftMode === 'bones' ? analyzeObservability(targets) : new Set<string>();
-  const types = stateTypes(targets, Boolean(readability.numericArguments && !options.probe));
+  // Per-entry argument coercion cannot be assumed by a global fixed-point proof.
+  const types = stateTypes(targets, !sourceBound && Boolean(readability.numericArguments && !options.probe));
   const reserved = new Set([...((await fs.readFile(path.join(__dirname,'../runtime/actor.gd'),'utf8')).matchAll(/^(?:static )?(?:func|var|const) (\w+)/gm))].map(m=>m[1]));
   const aliases=resolveNames(targets,options.names,reserved);
   const globals = bindings(targets[0],aliases.get(targets[0].name));
@@ -138,7 +156,8 @@ async function emit(source, options: Record<string, any> = {}) {
     }
     const actorScriptPath = `${actorDir}/${stem}.gd`;
     const actorScenePath = `${actorDir}/${stem}.tscn`;
-    const metadata = {target:t.name, file:actorScriptPath, scene:actorScenePath, assets:`${actorDir}/${stem}` + (readability.nativeAssetResources?'_assets.tres':'_assets.gd')};
+    const metadata = {target:t.name, file:actorScriptPath, scene:actorScenePath, assets:`${actorDir}/${stem}` + (readability.nativeAssetResources?'_assets.tres':'_assets.gd'),
+      sourceMapVersion:sourceBound&&readability.sourceMap?2:undefined};
     if(readability.nativeAssetResources) {
       files.set(metadata.assets,assetResource({...t,costumes,sounds}));
     }else if(readability.splitAssets) files.set(metadata.assets,assetSource({...t,costumes,sounds}));
@@ -160,7 +179,11 @@ async function emit(source, options: Record<string, any> = {}) {
       broadcasts,
       inputs,
       { mode: liftMode, externallyObserved: externallyObserved.has(t.name) },
+      perEntry?.byTarget.get(t.name),
+      coverage?.byTarget.get(t.name),
+      sourceBound,
     );
+    delete metadata.sourceMapVersion;
     if(readability.sourceMap||operators.enabled)sourceMap.actors.push(metadata);
     files.set(actorScriptPath, script);
 
@@ -213,6 +236,13 @@ async function emit(source, options: Record<string, any> = {}) {
       files.set('operator-review.json',JSON.stringify(report,null,2)+'\n');
       files.set('operator-review.md',reviewMarkdown(report));
     }
+  }
+  if(sourceBound){
+    files.set('entry-profiles.json',JSON.stringify(perEntry!.manifest,null,2)+'\n');
+    files.set('control-flow.json',JSON.stringify(controlFlow(targets,source.sourceHash),null,2)+'\n');
+    files.set('effects.json',JSON.stringify({format:'tw2gd/effects-1',source:source.sourceHash,
+      model:'trace-1 fields; unresolved effects are not replayable',
+      targets:targets.map(t=>t.name),entries:analyzeEffects(ir)},null,2)+'\n');
   }
   if(readability.sourceMap)files.set('source-map.json',JSON.stringify(sourceMap,null,2)+'\n');
   files.set('main.tscn', [...resources, '', ...nodes, ''].join('\n'));
@@ -300,6 +330,17 @@ async function emit(source, options: Record<string, any> = {}) {
           ),
       );
     }
+  }
+  if(coverage){
+    coverage.verify();
+    const runtime=coverageRuntime(
+      files.get('compat/main.gd').toString(),
+      scheduled?files.get('compat/scheduler.gd').toString():null,
+      coverage.manifest.sites.length
+    );
+    files.set('compat/main.gd',runtime.main);
+    if(scheduled)files.set('compat/scheduler.gd',runtime.scheduler);
+    files.set('coverage-sites.json',JSON.stringify(coverage.manifest,null,2)+'\n');
   }
   return { ir, files };
 }

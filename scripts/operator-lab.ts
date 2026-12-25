@@ -8,14 +8,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {prepare,emit,writeProject} from '../src/compiler.ts';
+import {runGodot} from '../src/lab/trajectory.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-function runGodot(dir,args){
- const p=spawnSync(process.env.GODOT||'godot',['--headless','--path',dir,...args],{encoding:'utf8',timeout:240000,maxBuffer:128*1024*1024});
- if(p.error||p.status||/SCRIPT ERROR:|ERROR:/.test(p.stderr+p.stdout))throw Error((p.error?.message||p.stderr||p.stdout).slice(-2500));
- return p.stdout;
-}
 function observations(log){
  return log.split('\n').filter(x=>x.startsWith('TW2GD_BEHAVIOR ')||x.startsWith('TW2GD_RNG ')).map(x=>JSON.parse(x.slice(x.indexOf(' ')+1)));
 }

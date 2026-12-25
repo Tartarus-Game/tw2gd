@@ -6,19 +6,27 @@ import os from 'node:os';
 import path from 'node:path';
 import Zip from '@turbowarp/jszip';
 import { createRequire } from 'node:module';
+import { sha256, inputHash, renderer, turboWarp } from '../src/lab/trajectory.ts';
 const require = createRequire(import.meta.url);
 const {chromium}=require(path.join(process.env.TW2GD_ORACLE_DEPS||'','playwright'));
 async function main(){
   const [file,output,framesText='60',inputFile,seedText='123456789']=process.argv.slice(2);
-  const data=JSON.parse(await (await Zip.loadAsync(await fs.readFile(file))).file('project.json').async('string'));
+  const bundle=process.env.TW2GD_ORACLE_BUNDLE;
+  const bundleBytes=await fs.readFile(bundle),bundleMeta=JSON.parse(await fs.readFile(bundle+'.meta.json','utf8'));
+  if(bundleMeta.format!=='tw2gd/browser-bundle-1'||bundleMeta.renderer!==renderer||bundleMeta.turboWarp!==turboWarp||
+     bundleMeta.bundleSha256!==sha256(bundleBytes))throw Error('Rebuild the pinned browser oracle bundle with build-browser-oracle.ts');
+  const source=await fs.readFile(file);
+  const data=JSON.parse(await (await Zip.loadAsync(source)).file('project.json').async('string'));
   if((data.extensions||[]).some(x=>x!=='pen'))throw Error('Only native/Pen projects may run in this oracle');
   const input=inputFile?JSON.parse(await fs.readFile(inputFile,'utf8')):[];
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tw2gd-render-run-'));
-  await fs.copyFile(process.env.TW2GD_ORACLE_BUNDLE,path.join(dir,'oracle.js'));
+  await fs.writeFile(path.join(dir,'oracle.js'),bundleBytes);
   await fs.writeFile(path.join(dir,'index.html'),'<!doctype html><canvas id="stage" width="480" height="360"></canvas><input type=file id="source"><script src="oracle.js"></script>');
-  const browser=await chromium.launch({executablePath:process.env.TW2GD_CHROMIUM,args:['--no-sandbox','--disable-dev-shm-usage','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--autoplay-policy=no-user-gesture-required',...(process.env.TW2GD_ORACLE_IN_PROCESS_GPU==='1'?['--in-process-gpu']:[])]});
+  await fs.rm(output+'.meta.json',{force:true});
   await fs.writeFile(output,'');
+  let browser;
   try{
+    browser=await chromium.launch({executablePath:process.env.TW2GD_CHROMIUM,args:['--no-sandbox','--disable-dev-shm-usage','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--autoplay-policy=no-user-gesture-required',...(process.env.TW2GD_ORACLE_IN_PROCESS_GPU==='1'?['--in-process-gpu']:[])]});
     const page=await browser.newPage();
     page.on('console',msg=>{if(msg.text().startsWith('TW2GD_ORACLE_PROGRESS '))console.error(msg.text())});
     page.on('pageerror',err=>console.error('TW2GD_ORACLE_PAGE_ERROR',err.message));
@@ -66,7 +74,13 @@ async function main(){
       }
       return {fps,width:rt.stageWidth,height:rt.stageHeight,hq:renderer.useHighQualityRender,runtimeOptions:rt.runtimeOptions,frames,randomDraws:number,epochMs};
     },{frames:Number(framesText),input,initialSeed:Number(seedText),forceCPU:process.env.TW2GD_ORACLE_FORCE_CPU==='1',epochMs:process.env.TW2GD_CLOCK_EPOCH_MS?Number(process.env.TW2GD_CLOCK_EPOCH_MS):null,batchSize:Math.max(1,Math.min(64,Number(process.env.TW2GD_ORACLE_BATCH)||1)),syncGl:process.env.TW2GD_ORACLE_SYNC_GL==='1',progress:process.env.TW2GD_ORACLE_PROGRESS==='1',hideCanvas:process.env.TW2GD_ORACLE_HIDE_CANVAS==='1'});
+    const reference=await fs.readFile(output);
+    const meta={format:'tw2gd/browser-reference-1',complete:true,source:sha256(source),input:inputHash(input),
+      seed:Number(seedText),epochMs:outcome.epochMs,frames:outcome.frames,fps:outcome.fps,turboWarp,renderer,
+      bundleSha256:bundleMeta.bundleSha256,output:sha256(reference),
+      forceCPU:process.env.TW2GD_ORACLE_FORCE_CPU==='1',hidden:process.env.TW2GD_ORACLE_HIDE_CANVAS==='1'};
+    await fs.writeFile(output+'.meta.json',JSON.stringify(meta,null,2)+'\n');
     console.log(JSON.stringify(outcome));
-  }finally{await browser.close();await fs.rm(dir,{recursive:true,force:true});}
+  }finally{if(browser)await browser.close();await fs.rm(dir,{recursive:true,force:true});}
 }
 main().catch(err=>{console.error(err);process.exitCode=1});

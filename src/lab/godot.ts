@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 function godot(out, ...args) {
   const importing = args.includes('--import');
   for (let attempt = 0; attempt < (importing ? 2 : 1); attempt++) {
-    const p = spawnSync(process.env.GODOT || 'godot', ['--headless', '--path', out, ...args], {
+    const p = spawnSync(process.env.GODOT || 'godot', ['--headless', '--audio-driver', 'Dummy', '--path', out, ...args], {
       encoding: 'utf8',
       timeout: 90000,
       maxBuffer: 16 * 1024 * 1024,

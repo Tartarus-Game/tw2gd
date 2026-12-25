@@ -118,7 +118,7 @@ async function validateManaged(buffer, out) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const [input, out] = process.argv.slice(2);
-  if (!input || !out) throw Error('Usage: node src/lab/managed.js INPUT.sb3 NEW_DIRECTORY');
+  if (!input || !out) throw Error('Usage: node src/lab/managed.ts INPUT.sb3 NEW_DIRECTORY');
   fs.readFile(input)
     .then((b) => validateManaged(b, out))
     .then((r) => {

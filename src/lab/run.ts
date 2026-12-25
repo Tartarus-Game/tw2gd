@@ -64,7 +64,7 @@ async function run(buffer, out, saved) {
           if (clean.ir.errors.length) throw Error(JSON.stringify(clean.ir.errors));
           row.status = 'match';
           row.scriptBytes = [...clean.files]
-            .filter(([file]) => /(^|\/)actor_.*\.gd$/.test(file))
+            .filter(([file]) => /^actor_[^/]+\.gd$/.test(file) || /^actors\/(actor_[^/]+)\/\1\.gd$/.test(file))
             .reduce((n, [, text]) => n + Buffer.byteLength(text), 0);
         }
       } catch (err) {

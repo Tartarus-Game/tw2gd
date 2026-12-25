@@ -4,6 +4,8 @@ import { numericParameters, contextFreeProcedures, commandProcedures, numericArg
 import {specs as functionSpecs,foldDegrees} from './native-functions.ts';
 import {ops as operatorSymbols,names as operatorNames,operatorSites,reviewId,operationDescription} from './operators.ts';
 import { wrapLines, namespaceMath } from './readability.ts';
+import { createSourceMap } from './source-map.ts';
+import { localEntryId } from './entry-profiles.ts';
 import {
   analyzeTargetLift,
   canUsePositionerPos,
@@ -96,8 +98,13 @@ function colorTest(block) {
   return test.opcode === 'sensing.touchingColor' && test.inputs.color.opcode === 'constant' ? test : null;
 }
 
-function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<any, any> = new Map(), scheduled = false, readability: Record<string, any> = {}, metadata: Record<string, any> = {}, types: any = null, aliases: any = null, operators: Record<string, any> = {mode:'off',proven:new Set()}, broadcasts: any = null, inputs: any = null, lift: { mode?: string; externallyObserved?: boolean } = {}) {
+function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<any, any> = new Map(), scheduled = false, readability: Record<string, any> = {}, metadata: Record<string, any> = {}, types: any = null, aliases: any = null, operators: Record<string, any> = {mode:'off',proven:new Set()}, broadcasts: any = null, inputs: any = null, lift: { mode?: string; externallyObserved?: boolean } = {}, entrySettings: Map<any, any> = new Map(), coverage: any = null, compatibleMode = false) {
   const lines = ['extends "res://compat/actor.gd"', ''];
+  // Source-bound profiles and coverage use the original IR and a deliberately
+  // non-transforming emission path. Ordinary optimized builds keep the existing
+  // specialization, lift, stepper and statement-fusion paths unchanged.
+  const transformations = !compatibleMode;
+  let params, current, owner;
   const name = symbols();
   const costumeIndices = new Map<string, number>();
   t.costumes.forEach((c, i) => {
@@ -108,7 +115,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
   if(operatorMap){metadata.operatorSites=operatorMap.sites;for(const row of operatorMap.sites)row.file=metadata.file;}
   const free = readability.contextFreeProcedures ? contextFreeProcedures(t) : new Set();
   const liftFree = lift?.mode === 'bones' && !probe ? (readability.contextFreeProcedures ? free : contextFreeProcedures(t)) : free;
-  const liftPlan = analyzeTargetLift(t, Boolean(lift?.externallyObserved), liftFree as Set<string>, lift?.mode === 'bones' && !probe);
+  const liftPlan = analyzeTargetLift(t, Boolean(lift?.externallyObserved), liftFree as Set<string>, lift?.mode === 'bones' && !probe && transformations);
   let activeTrigCache: Map<string, TrigCacheSpec> | null = null;
   let pendingTrigAfterBlock: Map<any, TrigCacheSpec[]> | null = null;
   function emitTrigSpecPrelude(spec: TrigCacheSpec, indent = '    ') {
@@ -162,15 +169,22 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
     metadata.functions = []; metadata.blocks = [];
     metadata.variables = t.vars.map(v=>({id:v.id,label:v.name,name:locals.get(v.id)}));
   }
+  const provenance = metadata.sourceMapVersion === 2 && readability.sourceMap ? createSourceMap(t, metadata) : null;
   if (readability.splitAssets&&!readability.nativeAssetResources) lines.push('const Assets = preload("res://' + metadata.assets + '")', '');
   const procs = new Map<string, any>(t.procedures.map((p) => [p.variant, { ...p, fn: aliases?.procedures.get(p.variant)?.name || name('proc_', p.name) }]));
   const flags = [],
     keyHats = [],
     clickHats = [],
     broadcastHats = [], cloneHats = [], backdropHats = [], edgeHats = [];
-  const signatures = profile.numericParameters ? numericParameters(t) : new Map();
-  const numericUse = readability.numericArguments && !probe ? numericArgumentUse(t) : new Map();
-  const numericArg = (variant,i) => signatures.get(variant)?.[i] || numericUse.get(variant)?.[i] || (profile.numericParameters && Boolean(types?.stableParam(t, variant, i)));
+  const entryOption = (kind, entry, key) => entrySettings.get(localEntryId(kind, entry))?.settings[key] ??
+    (Object.hasOwn(profile, key) ? profile[key] : readability[key]);
+  const bodyOption = key => entryOption(owner?.variant ? 'procedure' : 'event', owner?.variant || owner?.id, key);
+  const signatures = profile.numericParameters || entrySettings.size ? numericParameters(t) : new Map();
+  for (const variant of signatures.keys()) if (!entryOption('procedure', variant, 'numericParameters')) signatures.delete(variant);
+  const numericUse = !probe && (readability.numericArguments || entrySettings.size) ? numericArgumentUse(t) : new Map();
+  for (const variant of numericUse.keys()) if (!entryOption('procedure', variant, 'numericArguments')) numericUse.delete(variant);
+  const numericArg = (variant,i) => signatures.get(variant)?.[i] || numericUse.get(variant)?.[i] ||
+    (entryOption('procedure', variant, 'numericParameters') && Boolean(types?.stableParam(t, variant, i)));
   const tempFloat = new Set<string>();
   const tempNonNaN = new Set<string>();
   const tempAnyFloat = new Set<string>();
@@ -418,7 +432,6 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
     if (x.opcode === 'var.get') return Boolean(readability.typedState && types?.numeric(t, x.inputs.variable));
     return FLOAT_RESULT_OPS.has(x.opcode);
   };
-  let params, current, owner;
   function error(opcode, reason = 'Unsupported TurboWarp IR') {
     errors.push({ target: t.name, block: current, opcode, reason });
     return 'null';
@@ -468,7 +481,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
     return plan;
   }
   function resolveListBase(listVar: any, idxNode: any): { entry: ListBaseEntry; offset: number } | null {
-    if (!readability.collapseCasts || operators.mode === 'probe' || !exprEmit || !reuseActive || inShortCircuit) return null;
+    if (!bodyOption('collapseCasts') || operators.mode === 'probe' || !exprEmit || !reuseActive || inShortCircuit) return null;
     const off = parseListOffset(idxNode);
     if (!off || off.baseKey === '' || !off.baseNode || !Number.isInteger(off.offset) || Math.abs(off.offset) >= 1000000 || !isStaticFloat(off.baseNode, true)) return null;
     const listId = String(listVar.id);
@@ -858,7 +871,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
         }
         const value = capture ? freeze(expr(arg)) : expr(arg);
         if (isNonNaNFloat(arg, true)) return value;
-        if (readability.collapseCasts && isFloatResult(arg)) {
+        if (bodyOption('collapseCasts') && isFloatResult(arg)) {
           if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) return `(0.0 if ${value} != ${value} else ${value})`;
           if (exprEmit) {
             const ft = freeze(value, 'float');
@@ -907,7 +920,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
       groups.get(key).push(n);
       return true;
     }
-    if (!probe && operators.mode !== 'probe' && operators.functionMode !== 'probe' &&
+    if (!probe && transformations && operators.mode !== 'probe' && operators.functionMode !== 'probe' &&
         collect(x) && collect(y)) {
       coordinateTemps = new WeakMap();
       for (const nodes of groups.values()) {
@@ -1071,7 +1084,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
           switch(op){
             case 'op.round': return `roundf(${x})`;
             case 'op.sin':case 'op.cos':case 'op.tan': {
-              const folded=readability.foldDegrees?foldDegrees(a.value):null;
+              const folded=bodyOption('foldDegrees')?foldDegrees(a.value):null;
               if(folded!==null&&readability.sourceMap&&exprEmit)exprEmit('# foldDegrees: constant mathematical angle; equivalent radians, not sprite heading.');
               return `${spec.name}(${folded??`deg_to_rad(${x})`})`;
             }
@@ -1104,11 +1117,23 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
       const helper={'op.add':'scratch_add','op.subtract':'scratch_subtract','op.multiply':'scratch_multiply','op.divide':'scratch_divide'}[op];
       // Upgrade statically proved finite-float arithmetic directly to native
       // GDScript operators; downgrade uncertain/Variant sites to sMath helpers.
-      if(readability.arithmeticHelpers && helper && !containsReporter(node)) {
+      if(bodyOption('arithmeticHelpers') && helper && !containsReporter(node)) {
         const cast=x=>x.opcode==='cast.toNumber';
         const safe=x=>cast(x)||(x.type && (x.type&~InputType.NUMBER)===0);
         const operand=x=>expr(cast(x)?x.inputs.target:x);
-        if(readability.collapseCasts && isCheapNonNaN(a.left) && isCheapNonNaN(a.right)) {
+        const raw=x=>cast(x)?x.inputs.target:x;
+        const provenFloat=x=>{
+          if(x.opcode==='constant')return typeof x.inputs.value==='number'&&!Number.isNaN(x.inputs.value);
+          if(x.opcode==='procedures.argument')return numericArg(owner?.variant,x.inputs.index);
+          if(x.opcode==='var.get')return readability.typedState&&types?.stable(t,x.inputs.variable);
+          return false;
+        };
+        if(operators.mode==='off'&&bodyOption('nativeTypedArithmetic')&&
+           (cast(a.left)||cast(a.right))&&safe(a.left)&&safe(a.right)&&
+           provenFloat(raw(a.left))&&provenFloat(raw(a.right))&&
+           !(op==='op.divide'&&raw(a.right).opcode==='constant'&&raw(a.right).inputs.value===0))
+          return `(${expr(raw(a.left))} ${infix[op]} ${expr(raw(a.right))})`;
+        if(bodyOption('collapseCasts') && isCheapNonNaN(a.left) && isCheapNonNaN(a.right)) {
           return `(${expr(a.left)} ${infix[op]} ${expr(a.right)})`;
         }
         if((cast(a.left)||cast(a.right)) && safe(a.left) && safe(a.right)) {
@@ -1127,8 +1152,8 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
     }
     const cmp = { 'op.less': '<', 'op.greater': '>', 'op.equals': '==' };
     if (Object.hasOwn(cmp, op)) {
-      if(readability.collapseCasts&&isNonNaNFloat(a.left,false)&&isNonNaNFloat(a.right,false))return `(${expr(a.left)} ${cmp[op]} ${expr(a.right)})`;
-      if (readability.collapseCasts && operators.mode !== 'probe') {
+      if(bodyOption('collapseCasts')&&isNonNaNFloat(a.left,false)&&isNonNaNFloat(a.right,false))return `(${expr(a.left)} ${cmp[op]} ${expr(a.right)})`;
+      if (bodyOption('collapseCasts') && operators.mode !== 'probe') {
         if (isFloatResult(a.left) && isNonNaNFloat(a.right, false)) {
           const lx = expr(a.left), rx = expr(a.right);
           if (op === 'op.greater') return `(not (${lx} <= ${rx}))`;
@@ -1140,7 +1165,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
           return `(${lx} ${cmp[op]} ${rx})`;
         }
       }
-      if (op === 'op.equals' && readability.collapseCasts && operators.mode !== 'probe' && !containsReporter(node)) {
+      if (op === 'op.equals' && bodyOption('collapseCasts') && operators.mode !== 'probe' && !containsReporter(node)) {
         const readFastVar = (other: any, fallbackLit = '""'): string | null => {
           if (isSimpleRead(other)) return expr(other);
           if (other?.opcode === 'list.get' && isStaticFloat(other.inputs?.index, true) && exprEmit && reuseActive && !inShortCircuit) {
@@ -1174,7 +1199,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
           const ox = readFastVar(other, '""');
           if (ox === null) return null;
           const strGuard = k === 0 ? `${ox} is String and ${ox}.length() <= 1 and ${ox} != "\\t"` : `${ox} is String and ${ox}.length() <= 1`;
-          const fb = readability.arithmeticHelpers ? `scratch_equal(${ox}, ${k}.0)` : `compare(${ox}, ${k}.0) == 0`;
+          const fb = bodyOption('arithmeticHelpers') ? `scratch_equal(${ox}, ${k}.0)` : `compare(${ox}, ${k}.0) == 0`;
           return `((${ox} == ${k}.0) if ${ox} is float else ((${ox} == "${k}") if ${strGuard} else ${fb}))`;
         };
         const fastInt = trySmallInt(a.left, a.right) ?? trySmallInt(a.right, a.left);
@@ -1183,7 +1208,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
         const lxFast = readFastVar(a.left, '""');
         const rxFast = lxFast !== null ? readFastVar(a.right, '""') : null;
         if (lxFast !== null && rxFast !== null) {
-          const fb = readability.arithmeticHelpers ? `scratch_equal(${lxFast}, ${rxFast})` : `compare(${lxFast}, ${rxFast}) == 0`;
+          const fb = bodyOption('arithmeticHelpers') ? `scratch_equal(${lxFast}, ${rxFast})` : `compare(${lxFast}, ${rxFast}) == 0`;
           const lNum = isFloatResult(a.left);
           const rNum = isFloatResult(a.right);
           const guard = (lNum ? `${lxFast} == ${lxFast}` : `${lxFast} is float and ${lxFast} == ${lxFast}`)
@@ -1191,7 +1216,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
           return `((${lxFast} == ${rxFast}) if ${guard} else ${fb})`;
         }
       }
-      if ((op === 'op.greater' || op === 'op.less') && readability.collapseCasts && operators.mode !== 'probe' && !containsReporter(node)) {
+      if ((op === 'op.greater' || op === 'op.less') && bodyOption('collapseCasts') && operators.mode !== 'probe' && !containsReporter(node)) {
         const isZeroConst = (n) => n?.opcode === 'constant' && (n.inputs?.value === 0 || (typeof n.inputs?.value === 'string' && finiteStringConst(n.inputs.value) === 0));
         const readFastNumCmp = (other: any): string | null => {
           if (isSimpleRead(other) && !isFloatResult(other)) return expr(other);
@@ -1205,19 +1230,19 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
         if (isZeroConst(a.right)) {
           const ox = readFastNumCmp(a.left);
           if (ox !== null) {
-            const fb = readability.arithmeticHelpers ? `scratch_${op === 'op.greater' ? 'greater' : 'less'}(${ox}, 0.0)` : `compare(${ox}, 0.0) ${cmp[op]} 0`;
+            const fb = bodyOption('arithmeticHelpers') ? `scratch_${op === 'op.greater' ? 'greater' : 'less'}(${ox}, 0.0)` : `compare(${ox}, 0.0) ${cmp[op]} 0`;
             return `((${ox} ${cmp[op]} 0.0) if ${ox} is float and ${ox} == ${ox} else ${fb})`;
           }
         }
         if (isZeroConst(a.left)) {
           const ox = readFastNumCmp(a.right);
           if (ox !== null) {
-            const fb = readability.arithmeticHelpers ? `scratch_${op === 'op.greater' ? 'greater' : 'less'}(0.0, ${ox})` : `compare(0.0, ${ox}) ${cmp[op]} 0`;
+            const fb = bodyOption('arithmeticHelpers') ? `scratch_${op === 'op.greater' ? 'greater' : 'less'}(0.0, ${ox})` : `compare(0.0, ${ox}) ${cmp[op]} 0`;
             return `((0.0 ${cmp[op]} ${ox}) if ${ox} is float and ${ox} == ${ox} else ${fb})`;
           }
         }
       }
-      if(readability.arithmeticHelpers)return `scratch_${({ 'op.less':'less','op.greater':'greater','op.equals':'equal'})[op]}(${expr(a.left)}, ${expr(a.right)})`;
+      if(bodyOption('arithmeticHelpers'))return `scratch_${({ 'op.less':'less','op.greater':'greater','op.equals':'equal'})[op]}(${expr(a.left)}, ${expr(a.right)})`;
       return `compare(${expr(a.left)}, ${expr(a.right)}) ${cmp[op]} 0`;
     }
     const fn = {
@@ -1242,7 +1267,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
       case 'control.counter': return 'float(clock.counter)';
       case 'sensing.answer': return 'clock.answer';
       case 'cast.toNumber':
-        if(readability.collapseCasts) {
+        if(bodyOption('collapseCasts')) {
           const target=a.target;
           // NUMBER (not NUMBER_OR_NAN) guarantees the conversion is identity.
           if(target.opcode==='constant' && typeof target.inputs.value==='number' && !Number.isNaN(target.inputs.value))return expr(target);
@@ -1264,7 +1289,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
           numericArg(owner.variant,a.target.inputs.index)
         )
           return expr(a.target);
-        if (readability.collapseCasts && isFloatResult(a.target)) {
+        if (bodyOption('collapseCasts') && isFloatResult(a.target)) {
           const v = expr(a.target);
           if (tempNonNaN.has(v)) return v;
           if (isSimpleRead(a.target) || /^[A-Za-z_][A-Za-z0-9_]*$/.test(v)) {
@@ -1276,7 +1301,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
           }
           return `number(${v})`;
         }
-        if (readability.collapseCasts && operators.mode !== 'probe' && isSimpleRead(a.target)) {
+        if (bodyOption('collapseCasts') && operators.mode !== 'probe' && isSimpleRead(a.target)) {
           const v = expr(a.target);
           return `((0.0 if ${v} != ${v} else ${v}) if ${v} is float else number(${v}))`;
         }
@@ -1284,7 +1309,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
       case 'cast.toString': {
         if (isStaticString(a.target)) return expr(a.target);
         const v = expr(a.target);
-        if (readability.collapseCasts && operators.mode !== 'probe' && !isStaticFloat(a.target, false) &&
+        if (bodyOption('collapseCasts') && operators.mode !== 'probe' && !isStaticFloat(a.target, false) &&
             !tempFloat.has(v) && !tempAnyFloat.has(v) &&
             (isSimpleRead(a.target) || /^[A-Za-z_][A-Za-z0-9_]*$/.test(v))) {
           return `(${v} if ${v} is String else text_of(${v}))`;
@@ -1294,10 +1319,10 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
       case 'cast.toBoolean':
         return `truth(${expr(a.target)})`;
       case 'op.sin':
-        if (readability.mathHelpers) return `scratch_sin(${expr(a.value)})`;
+        if (bodyOption('mathHelpers')) return `scratch_sin(${expr(a.value)})`;
         return `scratch_round(sin(PI * ${expr(a.value)} / 180.0) * 1.0e10) / 1.0e10`;
       case 'op.cos':
-        if (readability.mathHelpers) return `scratch_cos(${expr(a.value)})`;
+        if (bodyOption('mathHelpers')) return `scratch_cos(${expr(a.value)})`;
         return `scratch_round(cos(PI * ${expr(a.value)} / 180.0) * 1.0e10) / 1.0e10`;
       case 'op.tan':
         return `scratch_tan(${expr(a.value)})`;
@@ -1352,7 +1377,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
         return `read_of(${expr(a.object)}, ${literal(prop)})`;
       }
       case 'op.random': {
-        if (readability.collapseCasts && operators.mode !== 'probe') {
+        if (bodyOption('collapseCasts') && operators.mode !== 'probe') {
           const lo = constFiniteNum(a.low);
           const hi = constFiniteNum(a.high);
           if (lo !== null && hi !== null) {
@@ -1370,7 +1395,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
         return `scratch_random(${expr(a.low)}, ${expr(a.high)}, ${a.useInts}, ${a.useFloats})`;
       }
       case 'op.mod':
-        if (readability.collapseCasts && isStaticFloat(a.left, true) && posConst(a.right))
+        if (bodyOption('collapseCasts') && isStaticFloat(a.left, true) && posConst(a.right))
           return `fposmod(${expr(a.left)}, ${expr(a.right)})`;
         return `scratch_mod(${expr(a.left)}, ${expr(a.right)})`;
       case 'op.not':
@@ -1380,7 +1405,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
       case 'op.contains':
         return `(${expr(a.contains)}.to_lower() in ${expr(a.string)}.to_lower())`;
       case 'list.get':
-        if (readability.collapseCasts && operators.mode !== 'probe' && isStaticFloat(a.index, true) && exprEmit && reuseActive && !inShortCircuit) {
+        if (bodyOption('collapseCasts') && operators.mode !== 'probe' && isStaticFloat(a.index, true) && exprEmit && reuseActive && !inShortCircuit) {
           return inlineListRead(a.list, a.index, '""');
         }
         return `list_get(${listArrExpr(a.list)}, ${expr(a.index)})`;
@@ -1498,7 +1523,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
   const MAX_INLINE_BLOCKS = 12;
   const MAX_INLINE_DEPTH = 3;
   function canInlineProc(p: any, fnSuffix: string): boolean {
-    if (!owner?.variant || probe || inlineDepth >= MAX_INLINE_DEPTH) return false;
+    if (!owner?.variant || probe || compatibleMode || inlineDepth >= MAX_INLINE_DEPTH) return false;
     if (!p || inlineStack.has(p.variant) || p.yields || context(p.variant) || !commands.has(p.variant)) return false;
     if (kernels.has(p.variant)) return false;
     if (!Array.isArray(p.body) || p.body.length === 0) return false;
@@ -1595,7 +1620,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
           const val = expr(arg);
           if (isNonNaNFloat(arg, true)) {
             emit(`var ${tName}: float = ${val}`);
-          } else if (readability.collapseCasts && isFloatResult(arg)) {
+          } else if (bodyOption('collapseCasts') && isFloatResult(arg)) {
             if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(val)) {
               emit(`var ${tName}: float = (0.0 if ${val} != ${val} else ${val})`);
             } else {
@@ -1862,15 +1887,19 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
     listBaseCache = inheritCache ? new Map(outerListBaseCache) : new Map();
     listBasePlan = inheritCache ? outerListBasePlan : countListBases(blocks);
     reuseCounts = countPure(blocks);
-    reuseActive = true;
+    reuseActive = transformations;
     const emittedBefore = lines.length;
     let groupedUntil = 0;
     for (let index = 0; index < blocks.length; index++) {
       const b = blocks[index];
       exprEmit = emit;
       current = b.blockId;
-      if (readability.sourceMap && current != null) metadata.blocks.push({id:current,owner:owner.variant||owner.id,line:lines.length+1});
+      const mapped = provenance?.begin(b, lines.length + 1);
+      const block: any = readability.sourceMap && current != null ? {id:current,owner:owner.variant||owner.id,line:lines.length+1} : null;
+      if (block) metadata.blocks.push(block);
       const a = b.inputs;
+      if (coverage) emit('clock.coverage_hit('+coverage.statement(b)+')');
+      try {
       if (skipVisualInVariant) {
         if ((skipVisualInVariant === 1 && b.opcode === 'motion.setDirection') ||
             b.opcode === 'looks.setSize' ||
@@ -1888,7 +1917,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
       const prevPose = lastPoseInfo;
       lastPoseInfo = null;
       if (prevPose && !prevPose.hasStamp && prevPose.indent === indent && prevPose.lineIdx === lines.length - 1 &&
-          !probe && !skipVisualInVariant && !positionFnOverride && !activeSegBatch) {
+          !probe && transformations && !skipVisualInVariant && !positionFnOverride && !activeSegBatch) {
         const tail = prevPose.hasPostSize ? ', false, true)' : ', false)';
         if (lines[prevPose.lineIdx].endsWith(tail)) {
           if (b.opcode === 'looks.setSize' && !prevPose.hasPostSize && pureInfoOf(a.size) && !readsPoseState(a, false)) {
@@ -1926,7 +1955,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
         }
         continue;
       }
-      if (liftPlan.enabled && !probe && !skipVisualInVariant && !positionFnOverride) {
+      if (liftPlan.enabled && !probe && transformations && !skipVisualInVariant && !positionFnOverride) {
         const procSeg = matchProcSegment(blocks, index, liftPlan, owner?.variant || null, liftConts);
         if (procSeg) {
           const segSuffix = procSeg.visualDeadAfter ? '__seg' : '__seg_vis';
@@ -2079,7 +2108,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
       }
       // Fuse contiguous setXY -> setDirection -> setSize -> switchCostume [-> stamp]
       // into a single Actor.set_pose() call to eliminate 4-5 GDScript method dispatches.
-      if (!skipVisualInVariant && !positionFnOverride && !probe && !activeSegBatch && index + 3 < blocks.length &&
+      if (!skipVisualInVariant && !positionFnOverride && !probe && transformations && !activeSegBatch && index + 3 < blocks.length &&
           b.opcode === 'motion.setXY' &&
           blocks[index + 1].opcode === 'motion.setDirection' &&
           blocks[index + 2].opcode === 'looks.setSize' &&
@@ -2186,7 +2215,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
             };
             return checkPair(c.inputs.left, c.inputs.right) || checkPair(c.inputs.right, c.inputs.left);
           };
-          const firstEq = !probe && index >= groupedUntil ? extractEqConst(b) : null;
+          const firstEq = !probe && transformations && index >= groupedUntil ? extractEqConst(b) : null;
           if (firstEq) {
             const seenVals = new Set<string>([firstEq.valKey]);
             const chain = [b];
@@ -2226,7 +2255,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
               continue;
             }
           }
-          if (!probe && a.whenFalse.blocks.length && isPureCondition(a.condition) &&
+          if (!probe && transformations && a.whenFalse.blocks.length && isPureCondition(a.condition) &&
               blocksStructurallyEqual(a.whenTrue.blocks, a.whenFalse.blocks)) {
             liftConts.push({ kind: 'seq', blocks, index: index + 1 });
             stack(a.whenTrue.blocks, depth, true);
@@ -2237,7 +2266,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
             foldedInitialDir = null;
             continue;
           }
-          if (index >= groupedUntil && !probe) {
+          if (index >= groupedUntil && !probe && transformations) {
             const tests = [];
             for (let i = index; i < blocks.length; i++) {
               const test = colorTest(blocks[i]);
@@ -2276,12 +2305,12 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
         case 'control.repeat':
         case 'control.while': {
           const willYield = scheduled ? (!owner.warp || Boolean(a.warpTimer)) : Boolean(b.yields);
-          const penWalk = (b.opcode === 'control.repeat' && !skipVisualInVariant && !activeSegBatch && !probe)
+          const penWalk = (b.opcode === 'control.repeat' && !skipVisualInVariant && !activeSegBatch && !probe && transformations)
             ? matchPenWalkRepeat(a.do.blocks, willYield, liftPlan) : null;
-          const posStroke = (!penWalk && b.opcode === 'control.repeat' && !skipVisualInVariant && !activeSegBatch && !probe)
+          const posStroke = (!penWalk && b.opcode === 'control.repeat' && !skipVisualInVariant && !activeSegBatch && !probe && transformations)
             ? matchPosStrokeRepeat(blocks, index, a.do.blocks, willYield, liftPlan, owner?.variant || null, liftConts) : null;
           if (penWalk || posStroke) {
-            const hoists = hoistLoopInvariants(a.do.blocks, willYield);
+            const hoists = transformations ? hoistLoopInvariants(a.do.blocks, willYield) : [];
             const savedTemps = loopTemps;
             loopTemps = new Map(savedTemps);
             for (const hoist of hoists) {
@@ -2295,7 +2324,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
               loopTemps.set(hoist.key, temp);
             }
             const n = a.times;
-            const direct = profile.literalRepeat && n.opcode === 'constant' &&
+            const direct = bodyOption('literalRepeat') && n.opcode === 'constant' &&
               (n.type & ~InputType.NUMBER_WHOLE) === 0 && Number.isSafeInteger(n.inputs.value);
             const countExpr = direct ? String(n.inputs.value) : `int(scratch_round(${expr(n)}))`;
             const nVar = name('walk_n_', 'count');
@@ -2450,7 +2479,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
             loopTemps = savedTemps;
             break;
           }
-          const loopBatch = (b.opcode === 'control.repeat' && !skipVisualInVariant && !activeSegBatch)
+          const loopBatch = (b.opcode === 'control.repeat' && transformations && !skipVisualInVariant && !activeSegBatch)
             ? matchLoopSegmentBatch(a.do.blocks, willYield, liftPlan) : null;
           let batchVar: string | null = null;
           if (loopBatch) {
@@ -2460,7 +2489,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
           const loopEff = loopEffects(a.do.blocks);
           const savedHoistedLists = hoistedLists;
           hoistedLists = new Map();
-          if (!willYield && !loopEff.unsafe) {
+          if (transformations && !willYield && !loopEff.unsafe) {
             for (const [lid, entry] of savedHoistedLists) {
               const resized = loopEff.listsResizedByCall.has(lid);
               hoistedLists.set(lid, { arrVar: entry.arrVar, lenVar: resized ? null : entry.lenVar, sizeVar: resized ? null : entry.sizeVar });
@@ -2508,7 +2537,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
               hoistedLists.set(lid, { arrVar, lenVar, sizeVar });
             }
           }
-            const hoists = hoistLoopInvariants(a.do.blocks, willYield);
+            const hoists = transformations ? hoistLoopInvariants(a.do.blocks, willYield) : [];
             const savedTemps = loopTemps;
             loopTemps = new Map(savedTemps);
             for (const hoist of hoists) {
@@ -2522,7 +2551,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
               loopTemps.set(hoist.key, temp);
             }
           // Hoist loop-invariant variable trig syncs needed by inlineable callees inside the loop.
-          if (!willYield && !loopEff.unsafe) {
+          if (transformations && !willYield && !loopEff.unsafe) {
             const seenVariants = new Set<string>();
             const collectLoopCalleeTrig = (blks: any[], cDepth: number) => {
               if (cDepth > MAX_INLINE_DEPTH) return;
@@ -2587,13 +2616,13 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
             }
             return false;
           };
-          const hoistRepeatFuel = b.opcode === 'control.repeat' && scheduled && owner.warp &&
+          const hoistRepeatFuel = b.opcode === 'control.repeat' && transformations && scheduled && owner.warp &&
             !a.warpTimer && !willYield && !bodyUsesCtxOrStop(a.do.blocks);
           let fuelTotalVar: string | null = null;
           let fuelCapVar: string | null = null;
           if (b.opcode === 'control.repeat') {
             const n = a.times;
-            const direct = profile.literalRepeat && n.opcode === 'constant' &&
+            const direct = bodyOption('literalRepeat') && n.opcode === 'constant' &&
               (n.type & ~InputType.NUMBER_WHOLE) === 0 && Number.isSafeInteger(n.inputs.value);
             const count = direct ? String(n.inputs.value) : `int(scratch_round(${expr(n)}))`;
             if (hoistRepeatFuel) {
@@ -2659,7 +2688,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
         case 'control.for': {
             const savedHoistedListsFor = hoistedLists;
             hoistedLists = new Map();
-            const hoists = hoistLoopInvariants(a.do.blocks, Boolean(b.yields));
+            const hoists = transformations ? hoistLoopInvariants(a.do.blocks, Boolean(b.yields)) : [];
             const savedTemps = loopTemps;
             loopTemps = new Map(savedTemps);
             for (const hoist of hoists) {
@@ -2714,7 +2743,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
             const condition=expr(a.condition);
             exprEmit(`if ${condition}: break`);
             exprEmit=emit;
-          } else if(readability.collapseCasts && a.condition.opcode==='op.not')emit(`while ${expr(a.condition.inputs.operand)}:`);
+          } else if(bodyOption('collapseCasts') && a.condition.opcode==='op.not')emit(`while ${expr(a.condition.inputs.operand)}:`);
           else emit(`while not (${expr(a.condition)}):`);
           reuseActive = prevReuseWait;
           emit('    '+yieldCode);
@@ -2805,7 +2834,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
             const right=value.inputs.right;
             emit(`${ref(a.variable)} ${sign}= ${statementExpr(expr(right))}`);
             assignsFiniteFloat = true;
-          } else if(operators.mode!=='probe' && readability.collapseCasts && selfRead && types?.stable(t,a.variable) && isStaticFloat(value.inputs.right)) {
+          } else if(operators.mode!=='probe' && bodyOption('collapseCasts') && selfRead && types?.stable(t,a.variable) && isStaticFloat(value.inputs.right)) {
             emit(`${ref(a.variable)} ${sign}= ${statementExpr(expr(value.inputs.right))}`);
             assignsFiniteFloat = true;
           } else {
@@ -2852,7 +2881,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
           break;
         }
         case 'list.replace':
-          if (readability.collapseCasts && isStaticFloat(a.index, true) && !containsReporter(b)) {
+          if (bodyOption('collapseCasts') && isStaticFloat(a.index, true) && !containsReporter(b)) {
             const arr = listArrExpr(a.list);
             const h = hoistedLists.get(String(a.list.id));
             const kc = constFiniteNum(a.index);
@@ -3069,7 +3098,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
             return false;
           };
           const nxt = blocks[index + 1];
-          if (nxt?.opcode === 'control.if' && isVisPureExpr(nxt.inputs?.condition) &&
+          if (transformations && nxt?.opcode === 'control.if' && isVisPureExpr(nxt.inputs?.condition) &&
               overwritesVis(nxt.inputs.whenTrue?.blocks) && overwritesVis(nxt.inputs.whenFalse?.blocks)) {
             break;
           }
@@ -3144,17 +3173,24 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
             activeTrigCache.set(spec.key, spec);
           }
         }
+      } finally {
+        if (provenance) {
+          provenance.end(mapped, lines.length);
+          if (block) block.lineEnd = lines.length;
+        }
       }
-      if (lines.length === emittedBefore) emit('pass');
-      reuseCache = outerCache;
-      reuseCounts = outerCounts;
-      reuseActive = outerActive;
-      listBaseCache = outerListBaseCache;
-      listBasePlan = outerListBasePlan;
     }
+    if (lines.length === emittedBefore) emit('pass');
+    reuseCache = outerCache;
+    reuseCounts = outerCounts;
+    reuseActive = outerActive;
+    listBaseCache = outerListBaseCache;
+    listBasePlan = outerListBasePlan;
+  }
 
   if (readability.sourceMap) lines.push('# Scratch variables (original scope and declaration order)');
-  for (const v of t.vars) {
+  for (const [variableIndex, v] of t.vars.entries()) {
+    const variableLine = lines.length + 1;
     const isNumOwn = readability.typedState && types?.numericOwn(t, v.id);
     const head = `var ${locals.get(v.id)}: ${v.type === 'list' ? 'Array' : (isNumOwn ? 'float' : 'Variant')} = `;
     const initVal = (isNumOwn && typeof v.value === 'string' && canonicalIntString(v.value) !== null)
@@ -3162,6 +3198,10 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
     if (readability.formatData && Array.isArray(initVal) && literal(initVal).length > 100) {
       lines.push(head+'[', ...initVal.map(x=>'    '+literal(x)+','), ']');
     } else lines.push(head+literal(initVal));
+    if (provenance) {
+      metadata.variables[variableIndex].line = variableLine;
+      metadata.variables[variableIndex].lineEnd = lines.length;
+    }
   }
   const trigDeclAnchor = lines.length;
   const outfits = t.costumes.map(
@@ -3226,7 +3266,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
     }
     lines.push('    push_error("Unknown synchronous procedure: " + variant)');
   }
-  const monitorGlue = readability.formatData ? lines.splice(glueStart) : [];
+  const monitorGlue = readability.formatData && transformations ? lines.splice(glueStart) : [];
   const syncHatFns = new Set<string>();
   const stepperHatFns = new Set<string>();
   const YIELDING_COMPAT = new Set([
@@ -3363,7 +3403,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
         fn = name('on_', 'edge');
         const predicate = s.body[0];
         if (predicate?.opcode !== 'hat.edge') error(s.event, 'Missing edge predicate');
-        else { edgePredicate=expr(predicate.inputs.condition); edgeHats.push([s.id,fn,edgePredicate]); }
+        else { edgePredicate=expr(predicate.inputs.condition); edgeHats.push([s.id,fn,edgePredicate,predicate]); }
       } else if (scheduled && s.event === 'event_whenbackdropswitchesto') {
         fn = name('on_backdrop_', s.backdrop || 'backdrop');
         backdropHats.push([s.backdrop || '',s.id,fn]);
@@ -3372,19 +3412,26 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
         fn = name('on_', 'unsupported');
       }
     }
+    let functionMetadata: any = null;
     if (readability.sourceMap) {
       const label=s.variant?s.name:(s.broadcast||s.key||s.backdrop||s.event);
       lines.push('', '# '+(s.variant?'Procedure: ':'Event: ')+quote(label)+(s.warp?' (warp)':''));
-      metadata.functions.push({name:fn,source:s.id,variant:s.variant,event:s.event,line:lines.length+2,contextFree:free.has(s.variant),parameters:s.args});
+      functionMetadata={
+        name:fn,source:s.id,variant:s.variant,event:s.event,line:lines.length+2,
+        contextFree:free.has(s.variant),parameters:s.args,
+        settings:entrySettings.get(localEntryId(s.variant?'procedure':'event',s.variant||s.id))?.settings
+      };
+      metadata.functions.push(functionMetadata);
     }
     let bodyToEmit = s.event === 'event_whengreaterthan' && scheduled ? s.body.slice(1) : s.body;
-    const useStepper = scheduled && !s.variant && !probe && hasHatYield(bodyToEmit) && isStepperCompatible(bodyToEmit);
+    const useStepper = scheduled && !s.variant && !probe && transformations && hasHatYield(bodyToEmit) && isStepperCompatible(bodyToEmit);
     const argName = symbols();
     params = s.args.map((a,i) => aliases?.procedures.get(s.variant)?.args?.[i] || argName('arg_', a));
     lines.push(
       '',
       `func ${fn}(${[...(context(s.variant)?['_ctx']:[]),...params.map((p, i) => p + (numericArg(s.variant,i) ? ': float' : ': Variant'))].join(', ')}) -> ${useStepper ? 'bool' : (s.variant && !commands.has(s.variant) ? 'Variant' : 'void')}:`,
     );
+    if (coverage) lines.push('    clock.coverage_hit('+coverage.entry(s)+')');
     const capture = (kind) =>
       lines.push(
         '    clock.capture(' +
@@ -3502,7 +3549,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
             const emitWait = () => {
               knownFloatVars.clear();
               const c = yb.inputs.condition;
-              const cond = readability.collapseCasts && c.opcode === 'op.not'
+              const cond = bodyOption('collapseCasts') && c.opcode === 'op.not'
                 ? condExpr(c.inputs.operand, '                ')
                 : `not (${condExpr(c, '                ')})`;
               lines.push(`                if ${cond}:`);
@@ -3597,6 +3644,7 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
         syncHatFns.add(fn);
       }
     }
+    if (provenance && functionMetadata) functionMetadata.lineEnd = lines.length;
   }
   // Emit lifted position-only (__pos) and segment-direct (__seg) procedure
   // variants on demand, each guarded by a runtime renderer_fencing fallback.
@@ -3787,12 +3835,15 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
       lines.push('func has_poll_hats() -> bool:', '    return true', '');
     }
     lines.push('func poll_hats() -> void:');
-    for(const [site,fn,condition] of edgeHats){
+    for(const [site,fn,condition,predicate] of edgeHats){
+      const mapped = provenance?.begin(predicate, lines.length + 1);
       lines.push(`    if not clock.is_site_active(self,${quote(site)}):`,
+        ...(coverage ? ['        clock.coverage_hit('+coverage.statement(predicate)+')'] : []),
         `        var rising: bool = ${condition}`,
         `        if rising and not edge_states.get(${quote(site)},false):`,
         '            '+callHat(site,fn,false),
         `        edge_states[${quote(site)}] = rising`);
+      provenance?.end(mapped, lines.length);
     }
     if(!edgeHats.length)lines.push('    pass');
     lines.push('');
@@ -3806,12 +3857,29 @@ function actor(t, locals, globals, errors, profile, probe = false, kernels: Map<
     lines.push('');
   }
   if(readability.sMathClass)for(let i=0;i<lines.length;i++)lines[i]=namespaceMath(lines[i]);
+  function mapOperators(formatted: any = null) {
+    if (!operatorMap) return;
+    const indexed = new Map<string, any>((metadata.sites || []).map((row: any) => [row.id, row]));
+    for (const row of operatorMap.sites) {
+      const mapped = indexed.get(row.id);
+      if (mapped?.line != null) {
+        row.line = mapped.line;
+        row.lineEnd = mapped.lineEnd;
+        row.mapping = mapped.mapping;
+      } else if (formatted && row.line) {
+        row.line = formatted.lineMap[row.line - 1] ?? row.line;
+      }
+    }
+  }
   if(readability.wrapExpressions) {
     const formatted=wrapLines(lines);
-    if(readability.sourceMap)for(const row of [...metadata.functions,...metadata.blocks])row.line=formatted.lineMap[row.line-1]??row.line;
-    if(operatorMap)for(const row of operatorMap.sites)if(row.line)row.line=formatted.lineMap[row.line-1]??row.line;
+    if (provenance) provenance.finish(formatted.lines, formatted);
+    else if(readability.sourceMap)for(const row of [...metadata.functions,...metadata.blocks])row.line=formatted.lineMap[row.line-1]??row.line;
+    mapOperators(formatted);
     return formatted.lines.join('\n');
   }
+  provenance?.finish(lines);
+  mapOperators();
   return lines.join('\n');
 }
 function assetSource(t) {

@@ -1,25 +1,18 @@
 import twEnums from 'scratch-vm/src/compiler/enums.js';
+import { targetSites } from './ir.ts';
 const { InputType } = twEnums;
 
 // Walk every reachable call site, including nested loop and branch bodies.
 // A warp variant gets its own signature, independent of the regular version.
 function numericParameters(target) {
   const masks = new Map();
-  function visit(blocks) {
-    for (const { opcode, inputs } of blocks) {
-      if (opcode === 'procedures.call') {
-        const seen = masks.get(inputs.variant) || [];
-        masks.set(
-          inputs.variant,
-          inputs.arguments.map((arg, i) => (seen[i] || 0) | arg.type),
-        );
-      }
-      for (const nested of [inputs.do, inputs.whenTrue, inputs.whenFalse]) {
-        if (nested?.blocks) visit(nested.blocks);
-      }
-    }
+  for (const {node: {opcode, inputs}} of targetSites(target)) {
+    if (opcode !== 'procedures.call') continue;
+    const seen = masks.get(inputs.variant) || [];
+    masks.set(inputs.variant, inputs.arguments.map((arg, i) =>
+      // An absent type is unknown, never proof of a numeric argument.
+      (seen[i] || 0) | (arg.type || InputType.ANY)));
   }
-  for (const script of [...target.scripts, ...target.procedures]) visit(script.body);
   const result = new Map();
   for (const [variant, types] of masks) {
     result.set(

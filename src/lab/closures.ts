@@ -1,91 +1,18 @@
 import { isDeepStrictEqual } from 'node:util';
-import { deterministicIndex } from './contract.ts';
+import { address, analyzeEffects } from '../ir-effects.ts';
 
-// Address fields by target index + variable ID, never by display name.
-const address = (target, field, id = null) => JSON.stringify([target, field, id]);
-const sorted = (set) => [...set].sort().map((value) => JSON.parse(value));
-const readList = new Set(['list.get', 'list.length', 'list.indexOf', 'list.contains']);
-const writeList = new Set(['list.add', 'list.delete', 'list.deleteAll', 'list.replace']);
-
-// May-read / may-write: flow insensitive, transitive through each TW procedure variant.
-// Called only after the trace contract has accepted every node.
+// The shared IR analysis also inventories unresolved effects in general
+// projects. Trace-1 must still refuse any such effects; it cannot replay them.
 function effects(ir) {
-  const targets = ir.targets.slice().sort((a, b) => Number(b.stage) - Number(a.stage));
-  const result = [];
-  for (const [owner, target] of targets.entries()) {
-    const byVariant = new Map();
-    for (const p of target.procedures) {
-      const read = new Set(),
-        write = new Set(),
-        calls = new Set();
-      const variable = (v) => {
-        const index = v.scope === 'stage' ? 0 : owner;
-        if (!targets[index].vars.some((entry) => entry.id === v.id))
-          throw Error('Unbound closure field: ' + v.id);
-        return address(index, 'variables', v.id);
-      };
-      const field = (name, access) => access.add(address(owner, name));
-      function visit(node) {
-        const { opcode, inputs: a } = node;
-        if (node.yields) throw Error('Yielding closure: ' + p.variant);
-        if (opcode === 'var.get') read.add(variable(a.variable));
-        if (opcode === 'var.set') write.add(variable(a.variable));
-        if (readList.has(opcode) || writeList.has(opcode)) {
-          const key = variable(a.list);
-          if (opcode !== 'list.deleteAll') read.add(key);
-          if (writeList.has(opcode)) write.add(key);
-          // Scratch's "random"/"any" index consumes randomness. Without an
-          // effect log only provably numeric or known deterministic indices qualify.
-          if (!deterministicIndex(a.index))
-            throw Error('Potential random list index in closure: ' + p.variant);
-        }
-        if (opcode === 'procedures.call') calls.add(a.variant);
-        if (opcode === 'motion.x') field('x', read);
-        if (opcode === 'motion.y') field('y', read);
-        if (opcode === 'motion.direction') field('direction', read);
-        if (['motion.changeX', 'motion.step'].includes(opcode)) field('x', read);
-        if (['motion.changeY', 'motion.step'].includes(opcode)) field('y', read);
-        if (opcode === 'motion.step') field('direction', read);
-        if (['motion.changeX', 'motion.setX', 'motion.setXY', 'motion.step'].includes(opcode))
-          field('x', write);
-        if (['motion.changeY', 'motion.setY', 'motion.setXY', 'motion.step'].includes(opcode))
-          field('y', write);
-        for (const input of Object.values(a) as any[]) {
-          if (input?.opcode) visit(input);
-          if (Array.isArray(input?.blocks)) input.blocks.forEach(visit);
-          if (Array.isArray(input)) input.forEach(visit);
-        }
-      }
-      p.body.forEach(visit);
-      byVariant.set(p.variant, { target: owner, variant: p.variant, read, write, calls });
+  return analyzeEffects(ir).filter(row => row.variant).map(row => {
+    if (row.unresolved.length) {
+      const reason = row.unresolved[0];
+      if (reason === 'random-list-index') throw Error('Potential random list index in closure: ' + row.variant);
+      if (reason === 'yield') throw Error('Yielding closure: ' + row.variant);
+      throw Error('Unresolved closure effect: ' + reason + ' in ' + row.variant);
     }
-    // A monotone fixed point also handles cycles in the call graph.
-    let changed;
-    do {
-      changed = false;
-      for (const e of byVariant.values())
-        for (const call of e.calls) {
-          const callee = byVariant.get(call);
-          if (!callee) throw Error('Missing closure callee: ' + call);
-          for (const key of ['read', 'write'])
-            for (const value of callee[key]) {
-              if (!e[key].has(value)) {
-                e[key].add(value);
-                changed = true;
-              }
-            }
-        }
-    } while (changed);
-    for (const e of byVariant.values())
-      result.push({
-        target: e.target,
-        variant: e.variant,
-        read: sorted(e.read),
-        write: sorted(e.write),
-        calls: [...e.calls].sort(),
-      });
-  }
-  return result;
+    return {target:row.target,variant:row.variant,read:row.read,write:row.write,calls:row.calls};
+  });
 }
 
 // Pair nested calls by stack position, retaining the original event slice.

@@ -1,7 +1,7 @@
 // Presentation choices are independent of the optimization search. They can
 // be combined, disabled individually, and compared against the legacy layout.
-const keys = ['splitAssets', 'formatData', 'wrapExpressions', 'sourceMap', 'contextFreeProcedures', 'mathHelpers', 'typedState', 'commandProcedures', 'collapseCasts', 'arithmeticHelpers', 'numericArguments', 'foldDegrees', 'sMathClass', 'signalBroadcasts', 'nativeInputMap', 'nativeAssetResources'];
-const defaults = Object.freeze(Object.fromEntries(keys.map(k => [k, true])));
+const keys = ['splitAssets', 'formatData', 'wrapExpressions', 'sourceMap', 'contextFreeProcedures', 'mathHelpers', 'typedState', 'commandProcedures', 'collapseCasts', 'arithmeticHelpers', 'numericArguments', 'foldDegrees', 'sMathClass', 'signalBroadcasts', 'nativeInputMap', 'nativeAssetResources', 'nativeTypedArithmetic'];
+const defaults = Object.freeze(Object.fromEntries(keys.map(k => [k, k !== 'nativeTypedArithmetic'])));
 function resolveReadability(value) {
   if (value === false) return Object.fromEntries(keys.map(k => [k, false]));
   if (value == null || value === true) return {...defaults};

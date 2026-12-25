@@ -1,20 +1,17 @@
 import {createHash} from 'node:crypto';
 import {specs} from './native-functions.ts';
+import {targetSites} from './ir.ts';
 const ops=Object.freeze({'op.add':'+','op.subtract':'-','op.multiply':'*','op.divide':'/','op.less':'<','op.greater':'>','op.equals':'=='});
 const names=Object.freeze({'op.add':'add','op.subtract':'subtract','op.multiply':'multiply','op.divide':'divide','op.less':'less','op.greater':'greater','op.equals':'equal'});
 function operatorSites(target) {
   const nodes=new WeakMap(),sites=[],byId=new Map();
-  function walk(value,path,owner){
-    if(!value||typeof value!=='object')return;
-    if(Object.hasOwn(ops,value.opcode)||Object.hasOwn(specs,value.opcode)){
-      const id=JSON.stringify([target.name,owner,path]);
-      nodes.set(value,id);const row={id,reviewId:reviewId(id),kind:Object.hasOwn(specs,value.opcode)?'function':'operator',opcode:value.opcode,target:target.name,owner,path};sites.push(row);byId.set(id,row);
-    }
-    if(value.opcode&&value.inputs)walk(value.inputs,path+'.inputs',owner);
-    else if(Array.isArray(value))value.forEach((v,i)=>walk(v,path+'.'+i,owner));
-    else for(const [k,v] of Object.entries(value))walk(v,path+'.'+k,owner);
+  for(const {node,id,owner,path} of targetSites(target)){
+    if(!Object.hasOwn(ops,node.opcode)&&!Object.hasOwn(specs,node.opcode))continue;
+    nodes.set(node,id);
+    const row={id,reviewId:reviewId(id),kind:Object.hasOwn(specs,node.opcode)?'function':'operator',opcode:node.opcode,target:target.name,owner,path};
+    sites.push(row);
+    byId.set(id,row);
   }
-  for(const s of [...target.scripts,...target.procedures])walk(s.body,'body',s.variant||s.id);
   return {nodes,sites,byId};
 }
 function operatorSettings(options,source) {

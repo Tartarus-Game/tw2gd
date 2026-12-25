@@ -1,11 +1,21 @@
 // Explicitly pin the renderer source before running this command. Optional
 // verifier dependencies live outside the production compiler installation.
-const path=require('node:path'),fs=require('node:fs/promises');
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { sha256, renderer as expectedRenderer, turboWarp } from '../src/lab/trajectory.ts';
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const deps=process.env.TW2GD_ORACLE_DEPS;
 const renderer=process.env.TW2GD_RENDER_SOURCE;
 const output=process.argv[2];
 if(!deps||!renderer||!output)throw Error('Set TW2GD_ORACLE_DEPS (node_modules), TW2GD_RENDER_SOURCE, and output .js path');
 const esbuild=require(path.join(deps,'esbuild'));
+const actualRenderer=execFileSync('git',['-C',renderer,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+const modified=execFileSync('git',['-C',renderer,'status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim();
+if(actualRenderer!==expectedRenderer||modified)throw Error('Expected clean pinned scratch-render checkout: '+expectedRenderer);
 esbuild.build({
   entryPoints:[path.join(__dirname,'oracle/browser-entry.js')],bundle:true,platform:'browser',
   outfile:output,nodePaths:[deps],
@@ -35,4 +45,7 @@ esbuild.build({
       build.onLoad({filter:/.*/,namespace:'network-worker'},()=>({contents:'module.exports=function(){throw new Error("Network fetch disabled in oracle")}',loader:'js'}));
     }}
   ]
+}).then(async()=>{
+  await fs.writeFile(output+'.meta.json',JSON.stringify({format:'tw2gd/browser-bundle-1',renderer:actualRenderer,turboWarp,
+    bundleSha256:sha256(await fs.readFile(output))},null,2)+'\n');
 }).catch(e=>{console.error(e);process.exitCode=1});
