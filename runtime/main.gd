@@ -19,6 +19,35 @@ var answer := ""
 var actors: Array = []
 var pen
 var collision_pen_pixels := false
+var fast_collision := false
+var analytic_collision := false
+var analytic_hits := 0
+var analytic_fallbacks := 0
+var analytic_fallback_reasons: Dictionary = {}
+var _layers_dirty := false
+var _trace_mode := false
+var _trace_behavior := false
+var _trace_visual := false
+var _trace_flags_ready := false
+
+func flush_layers() -> void:
+	_layers_dirty = false
+
+# Avoid replaying a backlog of expensive Pen draws before presenting one frame.
+# Leave headless tools and other projects embedding the scene alone.
+var _previous_step_limit := 0
+var _live_step_limit := 0
+
+func _enter_tree() -> void:
+	if get_parent() != get_tree().root or DisplayServer.get_name() == "headless":
+		return
+	if "--catch-up" in OS.get_cmdline_user_args():
+		return
+	if not ProjectSettings.get_setting("tw2gd/limit_catch_up", false):
+		return
+	_previous_step_limit = Engine.max_physics_steps_per_frame
+	_live_step_limit = mini(_previous_step_limit, ceili(Engine.physics_ticks_per_second / 60.0))
+	Engine.max_physics_steps_per_frame = _live_step_limit
 
 func _ready() -> void:
 	initialize_rng()
@@ -39,16 +68,25 @@ func _physics_process(_delta: float) -> void:
 	_observe()
 
 func _observe() -> void:
+	if _layers_dirty:
+		flush_layers()
 	refresh_monitors()
 	for actor in actors:
-		actor.refresh()
-	if "--trace" in OS.get_cmdline_user_args():
+		if actor.visible or actor.speech_comp != null:
+			actor.refresh()
+	if not _trace_flags_ready:
+		var uargs := OS.get_cmdline_user_args()
+		_trace_mode = "--trace" in uargs
+		_trace_behavior = "--trace-behavior" in uargs
+		_trace_visual = "--trace-visual" in uargs
+		_trace_flags_ready = true
+	if _trace_mode:
 		var states := []
 		for actor in actors:
 			states.append(actor.snapshot())
 		print("TW2GD ", JSON.stringify([frame, states], "", true, true))
 
-	if "--trace-behavior" in OS.get_cmdline_user_args():
+	if _trace_behavior:
 		var behavior := []
 		for actor in actors:
 			behavior.append({"name":actor.scratch_name, "state":actor.snapshot(),
@@ -56,7 +94,7 @@ func _observe() -> void:
 				"costume":actor.costume, "effects":actor.effects})
 		print("TW2GD_BEHAVIOR ", JSON.stringify([frame, behavior], "", true, true))
 
-	if "--trace-visual" in OS.get_cmdline_user_args():
+	if _trace_visual:
 		var visual := []
 		for actor in actors:
 			visual.append([actor.effects, actor.pen_is_down, actor.pen_diameter])
@@ -64,12 +102,14 @@ func _observe() -> void:
 		if pen:
 			pen.trace_events.clear()
 
+var redraw_requested := false
+
 func mark_redraw(_force := false) -> void:
-	pass
+	redraw_requested = true
 
 func get_pen():
 	if not pen:
-		pen = preload("res://pen_canvas.gd").new()
+		pen = preload("res://compat/pen_canvas.gd").new()
 		pen.cpu_enabled = collision_pen_pixels
 		add_child(pen)
 	return pen
@@ -154,68 +194,84 @@ func move_layers(actor, count: float) -> void:
 
 const MONITOR_DEFS := "[]"
 var monitors := {}
+var monitor_defs := {}
+var shown_monitors := {}
+var _trace_monitors := false
 var monitor_overlay: CanvasLayer
 
 func initialize_monitors() -> void:
 	monitor_overlay = CanvasLayer.new()
 	monitor_overlay.layer = 10
 	add_child(monitor_overlay)
+	_trace_monitors = "--trace-monitors" in OS.get_cmdline_user_args()
 	var definitions = JSON.parse_string(MONITOR_DEFS)
 	if not definitions is Array:
 		return
 	for definition in definitions:
 		if definition.opcode in ["data_variable", "data_listcontents"]:
-			ensure_monitor(definition.id, definition)
-			set_monitor_visibility(definition.id, definition.get("visible",false))
+			var id: String = definition.id
+			monitor_defs[id] = definition
+			var vis: bool = definition.get("visible", false)
+			if vis or _trace_monitors:
+				ensure_monitor(id, definition)
+				set_monitor_visibility(id, vis)
 
 func ensure_monitor(id: String, definition := {}) -> void:
 	if monitors.has(id):
 		return
+	var def: Dictionary = definition if not definition.is_empty() else monitor_defs.get(id, {})
 	for actor in actors:
 		if actor.is_clone or is_same(actor.monitor_value(id), null):
 			continue
 		var panel := PanelContainer.new()
-		panel.position = Vector2(definition.get("x",5), definition.get("y",5+monitors.size()*28))
+		panel.position = Vector2(def.get("x", 5), def.get("y", 5 + monitors.size() * 28))
 		panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var label := Label.new()
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		panel.add_child(label)
 		monitor_overlay.add_child(panel)
 		panel.hide()
-		monitors[id] = {"actor":actor,"panel":panel,"label":label,"shown":false,"value":null}
+		monitors[id] = {"actor": actor, "panel": panel, "label": label, "shown": false, "value": null}
 		return
 
 func set_monitor_visibility(id: String, shown: bool) -> void:
+	if not shown and not monitors.has(id) and not _trace_monitors:
+		return
 	ensure_monitor(id)
 	if monitors.has(id):
-		monitors[id].shown = shown
-		monitors[id].panel.visible = shown
+		var m = monitors[id]
+		m.shown = shown
+		m.panel.visible = shown
+		if shown:
+			shown_monitors[id] = m
+		else:
+			shown_monitors.erase(id)
 
 func refresh_monitors() -> void:
-	for id in monitors:
-		var m = monitors[id]
-		if not m.shown:
-			continue
-		var val = m.actor.monitor_value(id)
-		if typeof(val) == typeof(m.value) and val == m.value:
-			continue
-		m.value = val.duplicate(true) if val is Array else val
-		if DisplayServer.get_name() != "headless":
-			var caption: String = m.actor.monitor_name(id)
-			if m.actor != actors[0]:
-				caption = m.actor.scratch_name + ": " + caption
-			if val is Array:
-				var rows := PackedStringArray()
-				for index in val.size():
-					rows.append(str(index + 1) + "  " + m.actor.text_of(val[index]))
-				m.label.text = caption + "\n" + "\n".join(rows)
-			else:
-				m.label.text = caption + "  " + m.actor.text_of(val)
-	if "--trace-monitors" in OS.get_cmdline_user_args():
+	if not shown_monitors.is_empty():
+		var is_headless := DisplayServer.get_name() == "headless"
+		for id in shown_monitors:
+			var m = shown_monitors[id]
+			var val = m.actor.monitor_value(id)
+			if typeof(val) == typeof(m.value) and val == m.value:
+				continue
+			m.value = val.duplicate(true) if val is Array else val
+			if not is_headless:
+				var caption: String = m.actor.monitor_name(id)
+				if m.actor != actors[0]:
+					caption = m.actor.scratch_name + ": " + caption
+				if val is Array:
+					var rows := PackedStringArray()
+					for index in val.size():
+						rows.append(str(index + 1) + "  " + m.actor.text_of(val[index]))
+					m.label.text = caption + "\n" + "\n".join(rows)
+				else:
+					m.label.text = caption + "  " + m.actor.text_of(val)
+	if _trace_monitors:
 		var state := {}
 		for id in monitors:
 			state[id] = [monitors[id].shown, monitors[id].actor.monitor_value(id)]
-		print("TW2GD_MONITORS ",JSON.stringify([frame,state]))
+		print("TW2GD_MONITORS ", JSON.stringify([frame, state]))
 
 func stop_all_audio() -> void:
 	for actor in actors:
@@ -257,6 +313,7 @@ func random_unit() -> float:
 
 func initialize_input() -> void:
 	renderer_semantics=DisplayServer.get_name()!="headless" or "--render-semantics" in OS.get_cmdline_user_args()
+	fast_collision = DisplayServer.get_name() != "headless" and not ("--exact-collision" in OS.get_cmdline_user_args())
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--replay-input="):
 			replay_enabled=true
@@ -311,5 +368,8 @@ func record_operator(site: String,result: String, operation: String, args: Array
 		stats.example={"frame":frame,"operation":operation,"input":values,"expected":operator_case_value(expected),"actual":operator_case_value(native[1]) if native[0] else null,"reason":native[2] if native.size()>2 else ("native operand types have no valid operator" if not native[0] else "native result or result type differs")}
 
 func _exit_tree() -> void:
+	if _previous_step_limit > 0 and Engine.max_physics_steps_per_frame == _live_step_limit:
+		Engine.max_physics_steps_per_frame = _previous_step_limit
+	_previous_step_limit = 0
 	if not operator_observations.is_empty():
 		print("TW2GD_OPERATOR_REPORT ",JSON.stringify(operator_observations))

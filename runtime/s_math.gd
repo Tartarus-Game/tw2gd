@@ -6,16 +6,27 @@ extends RefCounted
 # Use round_value and *_deg to make the unusual Scratch rounding and angle
 # domains visible. Native Godot math is used where its semantics agree.
 
+const WHITESPACE := [0x00a0,0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,0x2005,
+	0x2006,0x2007,0x2008,0x2009,0x200a,0x2028,0x2029,0x202f,0x205f,0x3000,0xfeff]
+
 static func raw_number(value: Variant) -> float:
+	if value is float:
+		return value
+	if value is int:
+		return float(value)
 	if not value is String:
 		return NAN if is_same(value,null) else float(value)
+	# Menu inputs and flags are frequently one ASCII digit. Do not trim,
+	# allocate or run the general parser for this exact case.
+	if value.length() == 1:
+		var code: int = value.unicode_at(0)
+		if code >= 48 and code <= 57:
+			return float(code - 48)
 	var text: String = value.strip_edges()
 	# JS trim includes the non-ASCII whitespace used by comparison fixtures.
-	var whitespace := [0x00a0,0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,0x2005,
-		0x2006,0x2007,0x2008,0x2009,0x200a,0x2028,0x2029,0x202f,0x205f,0x3000,0xfeff]
-	while not text.is_empty() and whitespace.has(text.unicode_at(0)):
+	while not text.is_empty() and WHITESPACE.has(text.unicode_at(0)):
 		text = text.substr(1).strip_edges()
-	while not text.is_empty() and whitespace.has(text.unicode_at(text.length()-1)):
+	while not text.is_empty() and WHITESPACE.has(text.unicode_at(text.length()-1)):
 		text = text.substr(0,text.length()-1).strip_edges()
 	if text.is_empty():
 		return 0.0
@@ -51,6 +62,8 @@ static func truth(value: Variant) -> bool:
 	return bool(value)
 
 static func text(value: Variant) -> String:
+	if value is String:
+		return value
 	if is_same(value,null):
 		return "undefined"
 	if value is float:
@@ -132,31 +145,94 @@ static func limit_precision(value: float) -> float:
 	var rounded:=round_value(value)
 	return rounded if absf(value-rounded)<1e-9 else value
 
+static var _sin_a0: float = NAN
+static var _sin_v0: float = 0.0
+static var _sin_a1: float = NAN
+static var _sin_v1: float = 0.0
+static var _cos_a0: float = NAN
+static var _cos_v0: float = 1.0
+static var _cos_a1: float = NAN
+static var _cos_v1: float = 1.0
+
 static func sin_deg(value: float) -> float:
-	return round_value(sin(PI * value / 180.0) * 1.0e10) / 1.0e10
+	if value != 0.0:
+		if value == _sin_a0:
+			return _sin_v0
+		if value == _sin_a1:
+			return _sin_v1
+	var v := sin(PI * value / 180.0) * 1.0e10
+	var res: float
+	if v >= -0.5 and v < 0.0:
+		res = -0.0
+	else:
+		var base := floorf(v)
+		res = (base + 1.0 if v - base >= 0.5 else base) / 1.0e10
+	if value != 0.0 and is_finite(value):
+		_sin_a1 = _sin_a0
+		_sin_v1 = _sin_v0
+		_sin_a0 = value
+		_sin_v0 = res
+	return res
 
 static func cos_deg(value: float) -> float:
-	return round_value(cos(PI * value / 180.0) * 1.0e10) / 1.0e10
+	if value != 0.0:
+		if value == _cos_a0:
+			return _cos_v0
+		if value == _cos_a1:
+			return _cos_v1
+	var v := cos(PI * value / 180.0) * 1.0e10
+	var res: float
+	if v >= -0.5 and v < 0.0:
+		res = -0.0
+	else:
+		var base := floorf(v)
+		res = (base + 1.0 if v - base >= 0.5 else base) / 1.0e10
+	if value != 0.0 and is_finite(value):
+		_cos_a1 = _cos_a0
+		_cos_v1 = _cos_v0
+		_cos_a0 = value
+		_cos_v0 = res
+	return res
 
 static func add(a: Variant, b: Variant) -> float:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a + b
 	return number(a) + number(b)
 
 static func subtract(a: Variant, b: Variant) -> float:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a - b
 	return number(a) - number(b)
 
 static func multiply(a: Variant, b: Variant) -> float:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a * b
 	return number(a) * number(b)
 
 static func divide(a: Variant, b: Variant) -> float:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a / b
 	return number(a) / number(b)
 
 static func equal(a: Variant, b: Variant) -> bool:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a == b
+	if a is String and b is String and a == b:
+		return true
+	if a is String and a == "" and b is float and is_finite(b):
+		return false
+	if b is String and b == "" and a is float and is_finite(a):
+		return false
 	return compare(a, b) == 0
 
 static func less(a: Variant, b: Variant) -> bool:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a < b
 	return compare(a, b) < 0
 
 static func greater(a: Variant, b: Variant) -> bool:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a > b
 	return compare(a, b) > 0
 
 static func compatible_operator(op: String, a: Variant, b: Variant) -> Variant:
