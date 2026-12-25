@@ -1,12 +1,16 @@
 # tw2gd
 
-将 Scratch 3 的 `.sb3` 工程通过 **TurboWarp IR** 编译成可编辑的 Godot 4 场景和 GDScript。当前为原生积木子集的实验实现。生成后的工程可以脱离 Node.js 和 Scratch VM 运行。
+**English** | [简体中文](README.zh-CN.md)
 
-[设计愿景、模块职责和分阶段验收标准](docs/architecture.md) · [优化路线图：语义提升与 PGO v2](docs/optimization-roadmap.md) · [维护性基础和源码定位](docs/maintainability.md) · [自动调优实验](#自动调优实验)
+Compile Scratch 3 `.sb3` projects into editable Godot 4 scenes and GDScript using **TurboWarp IR**. This is an experimental implementation of a subset of native Scratch blocks. Generated projects can run without Node.js or the Scratch VM.
 
-## 快速运行
+**[Try tw2gd in your browser](https://tartarus-game.github.io/tw2gd/)**
 
-开发环境使用 Node.js 22.18+、pnpm 12 和 Godot 4.8。需要访问 pnpm 和 GitHub 的源码归档。请使用可信的本地 SB3。
+[Design vision, module responsibilities, and milestone criteria](docs/architecture.md) · [Optimization roadmap: semantic lifting and PGO v2](docs/optimization-roadmap.md) · [Maintainability and source mapping](docs/maintainability.md) · [Automatic tuning experiments](#automatic-tuning-experiments)
+
+## Quick start
+
+The development environment uses Node.js 22.18+, pnpm 12, and Godot 4.8. Access to pnpm and GitHub source archives is required. Only use trusted local SB3 files.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -15,58 +19,58 @@ godot --headless --audio-driver Dummy --path build/demo --import
 godot --path build/demo
 ```
 
-也可以直接在 Godot 编辑器导入 `build/demo/project.godot`。箭头应从左边出发，向右移动 20 次，最后上移 40 步。修改 `actors/actor_arrow/actor_arrow.gd` 里的 `proc_advance` 即可改变每步行为。
+Alternatively, import `build/demo/project.godot` directly in the Godot editor. The arrow should start on the left, move right 20 times, and finally move up 40 steps. Edit `proc_advance` in `actors/actor_arrow/actor_arrow.gd` to change the behavior of each step.
 
 ```sh
 node src/cli.ts my-project.sb3 build/my-project --ir
-# 可选：只把符合静态约束的数值热点编译成 C#
+# Optional: compile only numeric hotspots that meet static constraints to C#
 node src/cli.ts my-project.sb3 build/my-hybrid --csharp-hotspots
-# 可选：把大而稀疏的 PNG 造型改成分块页表，降低显存占用
+# Optional: use tiled page tables for large, sparse PNG costumes to reduce VRAM usage
 node src/cli.ts my-project.sb3 build/my-sparse --sparse-textures
-# 可选：只打包 PNG 造型的 alpha 包围盒（默认阈值 2，可写 --trim-textures=ALPHA）
+# Optional: pack only the alpha bounding box of PNG costumes (default threshold 2; use --trim-textures=ALPHA)
 node src/cli.ts my-project.sb3 build/my-trim --trim-textures
 ```
 
-输出目录必须是新目录，防止覆盖手工修改。每个角色对应 `actors/actor_NAME/` 下的场景、脚本和资产；共享运行时位于 `compat/`。舞台为第一个子节点，舞台变量由其他角色通过 `stage` 引用。
+The output directory must not already exist, to avoid overwriting manual changes. Each sprite has a scene, script, and assets in `actors/actor_NAME/`; the shared runtime is in `compat/`. The stage is the first child node, and sprites reference stage variables through `stage`.
 
-- `--ir` 额外写入 `tw-ir.json`，包含脚本、过程变体、类型位掩码、积木 ID 和诊断信息。该文件会包含源项目数据。
-- `--baseline` 关闭常量循环次数简化和数值参数特化，便于与优化版本做对照。
-- `--entry-profile=FILE.json` 通过原 SB3 哈希、目标和入口身份局部配置生成策略，并输出 `entry-profiles.json` 供人工检查。
-- `--source-bound` 显式选择保留原始 IR 身份的兼容生成路径；`--entry-profile` 和 `--coverage-probe` 会自动启用它。普通编译仍使用已验证的优化路径和 `tw2gd/source-map-1`，源绑定路径使用 `tw2gd/source-map-2`。
-- 未支持的脚本会产生非零退出码。各入口独立尝试生成 IR。存在诊断时，只有指定 `--ir` 才会写出诊断文件，不生成缺少逻辑的可运行工程。
+- `--ir` also writes `tw-ir.json`, containing scripts, procedure variants, type bitmasks, block IDs, and diagnostics. This file includes source project data.
+- `--baseline` disables constant loop-count simplification and numeric parameter specialization, for comparison against optimized output.
+- `--entry-profile=FILE.json` configures generation strategies per entry using the original SB3 hash, target, and entry identity, and emits `entry-profiles.json` for manual review.
+- `--source-bound` explicitly selects the compatibility generation path that preserves original IR identity. Both `--entry-profile` and `--coverage-probe` enable it automatically. Ordinary compilation still uses the validated optimized path with `tw2gd/source-map-1`; source-bound generation uses `tw2gd/source-map-2`.
+- Unsupported scripts result in a nonzero exit code. IR generation is attempted independently for each entry. When diagnostics are present, they are written only with `--ir`; no incomplete runnable project is generated.
 
-## 浏览器前端与 GitHub Pages
+## Browser frontend and GitHub Pages
 
-浏览器前端直接复用 `src/compiler.ts` 的生产编译器，不是另一份 SB3 翻译实现。SB3 在本地 module Worker 中编译，生成的 Godot 工程在内存中打包为 ZIP；页面没有上传端点，CSP 的 `connect-src` 也禁止数据连接。JSON 高级配置同样只在本地读取，单文件限制为 4 MB。
+The browser frontend reuses the production compiler in `src/compiler.ts`, rather than implementing a separate SB3 translator. SB3 files are compiled locally in a module Worker, and the resulting Godot project is packaged into a ZIP in memory. The page has no upload endpoint, and its CSP `connect-src` also blocks data connections. Advanced JSON configuration is read locally as well, with a 4 MB limit per file.
 
 ```sh
 pnpm typecheck:web
 pnpm test:web
-pnpm build:web          # 输出到被 Git 忽略的 build/web
+pnpm build:web          # Outputs to build/web, which is ignored by Git
 pnpm preview:web        # http://127.0.0.1:4173
 ```
 
-每次 `pnpm build:web` 会按 `Asia/Shanghai`（UTC+8）生成十位日期时间版本号（年、月、日、时、分），例如 `2612252039`。版本显示在页面顶部，并写入 `build/web/manifest.json`；不需要额外的网络请求。`TW2GD_BUILD_TIMEZONE` 可修改时区，`TW2GD_BUILD_VERSION` 可为可复现构建显式指定十位版本号。
+Every `pnpm build:web` generates a ten-digit date/time build version (year, month, day, hour, minute) in `Asia/Shanghai` (UTC+8), for example `2612252039`. The version appears at the top of the page and in `build/web/manifest.json`, with no additional network request. Set `TW2GD_BUILD_TIMEZONE` to change the timezone, or explicitly specify a ten-digit version with `TW2GD_BUILD_VERSION` for reproducible builds.
 
-进度条报告真实的解析、角色/GDScript 生成、运行时装配和 ZIP 压缩阶段。修改任何编译选项都会使旧下载失效，必须重新编译。除基础选项外，高级面板还提供：
+The progress bar reports actual parsing, sprite/GDScript generation, runtime assembly, and ZIP compression stages. Changing any compiler option invalidates the previous download and requires recompilation. In addition to the basic options, the advanced panel provides:
 
-- 优化/基线预设，以及 `numericParameters`、`literalRepeat` 自定义组合；垂直同步、源码绑定、`tw-ir.json` 和 0–9 级 ZIP 压缩。
-- 全部 17 个 readability 开关，对应 CLI 的 `--readable-KEY` / `--no-readable-KEY`。
-- `--sparse-textures`、`--trim-textures`、`--lift`、`--collision`、`--csharp-hotspots` 和 `--coverage-probe`。
-- `--operators`、`--functions`、算子 Profile、人工复核 Decisions、`--allow-reviewed-deviations`，以及 `--names` 和 `--entry-profile` JSON 配置。
+- Optimized/baseline presets and custom combinations of `numericParameters` and `literalRepeat`; VSync, source binding, `tw-ir.json`, and ZIP compression levels 0–9.
+- All 17 readability toggles, corresponding to the CLI flags `--readable-KEY` / `--no-readable-KEY`.
+- `--sparse-textures`, `--trim-textures`, `--lift`, `--collision`, `--csharp-hotspots`, and `--coverage-probe`.
+- `--operators`, `--functions`, operator profiles, manual review decisions, `--allow-reviewed-deviations`, and JSON configuration for `--names` and `--entry-profile`.
 
-实验选项与 CLI 使用相同的验证和兼容性限制，不兼容组合会显示错误且不提供下载。浏览器仍不调用 FFmpeg，MP4/AAC 音频需先转换为 WAV、MP3 或 Ogg。
+Experimental options use the same validation and compatibility restrictions as the CLI. Incompatible combinations display an error and do not produce a download. The browser does not invoke FFmpeg; MP4/AAC audio must first be converted to WAV, MP3, or Ogg.
 
-`.github/workflows/pages.yml` 在推送 `main` 或手动触发时安装依赖、检查 Node/Web 类型、运行 Web 测试并部署 `build/web`。仓库的 **Settings → Pages → Source** 应选择 **GitHub Actions**；部署后站点地址为 `https://tartarus-game.github.io/tw2gd/`。
+On pushes to `main` or manual triggers, `.github/workflows/pages.yml` installs dependencies, type-checks the Node and web code, runs web tests, and deploys `build/web`. Under the repository's **Settings → Pages → Source**, select **GitHub Actions**. The deployed site is available at `https://tartarus-game.github.io/tw2gd/`.
 
-## 从 SB3 到场景
+## From SB3 to scenes
 
-1. [前端](src/frontend.ts) 使用固定版本的 [TurboWarp scratch-vm](https://github.com/TurboWarp/scratch-vm/tree/1b700bf6530aa26466cf584ccba8069133bc53ab/src/compiler) 反序列化工程，逐入口执行 `IRGenerator.generate()`。自定义积木随调用依赖收集。保留优化前的结构化 IR、调用变体和让出标记。未引用的过程暂不导出。不会执行项目扩展或生成 JS 作为中间代码。
-2. [分析](src/analysis.ts) 汇总同一过程变体的所有调用点。只有所有实参类型均落在 TurboWarp 的数值集合时，才使用 `float` 形参并消去相应的数值转换。
-3. [后端](src/backend.ts) 根据 IR 生成脚本体。原始角色、造型及事件元数据用于工程装配。变量依 ID 和作用域绑定，名称冲突自动加后缀。
-4. [运行时](runtime/) 使用 480×360 舞台及 30 Hz 逻辑时钟，处理坐标、旋转中心、基础类型转换和列表索引。普通循环保留 `await clock.tick`，不让出的 Warp 过程保持同步。
+1. The [frontend](src/frontend.ts) deserializes the project using a pinned version of [TurboWarp scratch-vm](https://github.com/TurboWarp/scratch-vm/tree/1b700bf6530aa26466cf584ccba8069133bc53ab/src/compiler) and calls `IRGenerator.generate()` for each entry. Custom blocks are collected through call dependencies. The pre-optimization structured IR, call variants, and yield markers are preserved. Unreferenced procedures are not currently exported. Project extensions are not executed, and generated JavaScript is not used as an intermediate representation.
+2. [Analysis](src/analysis.ts) aggregates all call sites for each procedure variant. A `float` parameter replaces the corresponding numeric conversion only when all argument types belong to TurboWarp's numeric type set.
+3. The [backend](src/backend.ts) emits script bodies from the IR. Original sprite, costume, and event metadata is used to assemble the project. Variables are bound by ID and scope, with suffixes added automatically to resolve name collisions.
+4. The [runtime](runtime/) uses a 480×360 stage and 30 Hz logical clock by default, handling coordinates, rotation centers, basic type conversions, and list indices. Ordinary loops retain `await clock.tick`; non-yielding warp procedures remain synchronous.
 
-示例工程的自定义积木会生成以下代码。
+A custom block in the demo project generates the following code:
 
 ```gdscript
 func proc_advance(arg_distance: float) -> void:
@@ -74,71 +78,73 @@ func proc_advance(arg_distance: float) -> void:
     stage.v_score += 1.0
 ```
 
-## 覆盖范围
+## Coverage
 
-| 部分 | 当前实现 |
+| Area | Current implementation |
 | --- | --- |
-| 入口和控制 | 绿旗、键鼠、舞台、广播及克隆入口、条件、循环、等待、停止语义、自定义过程与 reporter |
-| 数据和运算 | 局部与全局变量、列表增删改查、基础算术、比较、逻辑、部分字符串运算、Scratch 取整、随机数 |
-| 运动和外观 | 坐标、步进、方向、矩形反弹、显示隐藏、大小、造型切换、简单文字、七种 Shader 图形效果、SVG 和位图造型 |
-| 侦测 | 基础键鼠、逻辑计时器、询问回答及像素/颜色侦测（有限差分） |
-| Pen 与音频 | 持久化 GPU 画布、线与图章、颜色和直径、旧版 Hue/Shade、PCM/单声道 IMA ADPCM 音频 |
-| 暂缓 | 音乐、视频侦测及第三方扩展 |
-| 尚未完全验证 | 全输入路径的调度与行为、跨 GPU 渲染像素、音频输出及部分原生积木语义 |
+| Events and control | Green flag, keyboard and mouse, stage, broadcast and clone entry points, conditionals, loops, waits, stop semantics, custom procedures and reporters |
+| Data and operators | Local and global variables, list operations, basic arithmetic, comparisons, logic, some string operations, Scratch rounding, random numbers |
+| Motion and looks | Coordinates, movement, direction, rectangular edge bounce, visibility, size, costume switching, simple text, seven shader-based graphic effects, SVG and bitmap costumes |
+| Sensing | Basic keyboard and mouse input, logical timer, ask and answer, pixel and color sensing (limited differential testing) |
+| Pen and audio | Persistent GPU canvas, lines and stamps, color and diameter, legacy hue/shade, PCM and mono IMA ADPCM audio |
+| Deferred | Music, video sensing, and third-party extensions |
+| Not fully verified | Scheduling and behavior across all input paths, pixel-level rendering across GPUs, audio output, and some native block semantics |
 
-简单工程采用逻辑时钟信号；并发工程采用显式原生调度器。TurboWarp 可能在一次屏幕刷新前执行多轮脚本，多个脚本的执行顺序、计时、屏幕边界限制、特殊数字、Unicode、列表特殊索引和造型渲染仍可能存在差异。云变量只保留本地值。转换成功并不保证行为完全一致。
+Simple projects use a logical clock signal; concurrent projects use an explicit native scheduler. TurboWarp may execute several rounds of scripts before a screen refresh. Differences can still occur in script execution order, timing, stage fencing, special numeric values, Unicode, special list indices, and costume rendering. Cloud variables retain local values only. Successful conversion does not guarantee identical behavior.
 
-## C# 热点及复杂项目
+## C# hotspots and complex projects
 
-[实测 C# 热点后端、TurboWarp 上游 114 个测试工程和社区项目覆盖](docs/managed-and-complex-corpus.md)。
+[Measured C# hotspot backend results and coverage of 114 upstream TurboWarp test projects and community projects](docs/managed-and-complex-corpus.md).
 
-## 原生视觉及真实工程验证
+## Native visuals and real-project validation
 
-见 [原生实现在五个官方项目上的实测结果](docs/native-visuals.md)，包括 Pen、Shader 以及 GDScript/V8 的 CPU 小基准。现有自动调优契约仍限制在同步确定性子集。
+See [native implementation results on five official projects](docs/native-visuals.md), including Pen, shaders, and small CPU benchmarks of GDScript and V8. The current automatic tuning contract remains limited to a synchronous, deterministic subset.
 
-## 差分测试
+## Differential testing
 
 ```sh
 pnpm test
-# Godot 不在 PATH 时可设置 GODOT 环境变量；测试辅助进程使用 Dummy 音频
+# If Godot is not in PATH, set the GODOT environment variable; test subprocesses use Dummy audio
 godot --headless --audio-driver Dummy --path build/demo --fixed-fps 30 --quit-after 21 -- --trace
 ```
 
-[测试](test/compiler.test.ts) 使用固定 TW IR 生成基线和优化工程，对比受控样例的状态、事件与诊断。涉及 Godot 的集成测试通过 `GODOT` 指定可执行文件，并静音运行。只对受控样例运行原始程序。
+[Tests](test/compiler.test.ts) use a fixed TW IR to generate baseline and optimized projects, then compare their states, events, and diagnostics on controlled examples. Godot integration tests use the executable specified by `GODOT` and run silently. Original programs are executed only for controlled examples.
 
-## 自动调优实验
+<a id="自动调优实验"></a>
+
+## Automatic tuning experiments
 
 ```sh
 npm run lab -- examples/demo.sb3 build/lab
-# 复用上一轮参考记录，无需重新运行原始 Scratch 脚本
+# Reuse the previous reference recording without rerunning the original Scratch scripts
 npm run lab -- examples/demo.sb3 build/replay build/lab/trace.json
 ```
 
-该命令会执行可信项目，要求输出目录尚不存在。普通转换无需运行 lab。当前实验范围为单绿旗、能结束的脚本和同步自定义积木，具体支持范围见[验证契约](src/lab/contract.ts)。
+This command executes a trusted project and requires a new output directory. Ordinary conversion does not require the lab. The current experiment covers a single green flag, terminating scripts, and synchronous custom blocks. See the [validation contract](src/lab/contract.ts) for details.
 
-| 产物 | 用途 |
+| Artifact | Purpose |
 | --- | --- |
-| `trace.json` | 原版 TurboWarp 的过程实参、进出状态、每次让出与结束记录 |
-| `closures.json` | 各过程变体的传递读写集合、调用关系、独立用例与原始轨迹索引 |
-| `closure-counterexample-*.json` | 全程一致但独立过程不一致时的首个反例 |
-| `report.json` | 数值形参特化与常量循环简化的四种组合、验证结果和选中配置 |
-| `counterexample-*.json` | 仅在不一致时写出，保存首个不同事件的期望值和实际值 |
-| `project/` | 基线通过后生成的无过程探针工程，可直接用 Godot 打开 |
+| `trace.json` | Original TurboWarp procedure arguments, entry/exit states, and records of each yield and termination |
+| `closures.json` | Transitive read/write sets, call relations, independent test cases, and original trace indices for each procedure variant |
+| `closure-counterexample-*.json` | First counterexample when the full trace matches but an independent procedure does not |
+| `report.json` | Four combinations of numeric parameter specialization and constant loop simplification, validation results, and selected configuration |
+| `counterexample-*.json` | Written only on a mismatch; records expected and actual values for the first differing event |
+| `project/` | Project generated after the baseline passes, without procedure probes, ready to open in Godot |
 
-每个候选先通过完整轨迹，再逐个验证原始过程调用：从 TW IR 静态提取可能读写的角色坐标、变量和列表，合并被调用过程的依赖；从调用前轨迹恢复这些字段（其余字段恢复项目初始值），不执行绿旗脚本，直接调用转换后的 GDScript 过程。嵌套调用的边界和结果也逐事件比较。随机列表索引、可能为随机的动态索引及其他未建模副作用暂时拒绝。方向在此契约中不可修改，从项目初始状态取得。该机制不是对所有输入的形式化证明，也不独立提取可部署函数；探针及回放入口不会进入普通工程。
+Each candidate first passes a full-trace comparison, then each original procedure call is validated independently. The lab statically extracts potentially read or written sprite coordinates, variables, and lists from TW IR and merges dependencies of called procedures. It restores these fields from the pre-call trace (other fields are restored to their project-initial values), then calls the converted GDScript procedure directly without running green-flag scripts. Nested call boundaries and results are also compared event by event. Random list indices, dynamic indices that may be random, and other unmodeled side effects are currently rejected. Direction cannot be modified under this contract and is taken from the initial project state. This mechanism is neither a formal proof for all inputs nor a way to extract independently deployable functions. Probes and replay entry points do not enter ordinary projects.
 
-当前只对通过完整轨迹和独立用例的候选比较角色脚本大小，未测量性能。参数搜索范围与后续计划见[架构说明](docs/architecture.md)。
+The lab currently compares sprite script size only among candidates that pass both full-trace and independent-case validation; performance is not measured. See the [architecture documentation](docs/architecture.md) for the parameter search space and future plans.
 
-## 过程级验证与自动搜索（实验）
+## Procedure-level validation and automatic search (experimental)
 
 ```sh
 npm run entry-lab -- examples/demo.sb3 build/entry-search --budget=8
 node src/cli.ts examples/demo.sb3 build/reproduce --entry-profile=build/entry-search/selected-entry-profile.json
 ```
 
-入口级搜索保持可读的工程布局，以同一份 TW IR 为源。每个可选候选必须通过原版完整探针轨迹、独立过程回放和实际无探针输出的状态回放；未验证、结果不一致或预算耗尽的候选不会被选中。见[过程级搜索契约](docs/entry-lab.md)。现有同步确定性实验的边界尚未拓展到并发和任意外部副作用。
+Entry-level search preserves an editable project layout and uses the same TW IR as its source. Each eligible candidate must pass the complete original probe trace, independent procedure replay, and state replay of the actual probe-free output. Unverified candidates, candidates with mismatches, and candidates that exhaust the budget are not selected. See the [procedure-level search contract](docs/entry-lab.md). The current synchronous deterministic experiment has not yet been extended to concurrency and arbitrary external side effects.
 
-## 实际执行覆盖与复杂工程候选搜索
+## Execution coverage and candidate search on complex projects
 
 ```sh
 node src/cli.ts INPUT.sb3 build/coverage --coverage-probe
@@ -147,16 +153,16 @@ godot --headless --audio-driver Dummy --path build/coverage --fixed-fps 30 --qui
 npm run entry-replay -- INPUT.sb3 scenarios.json build/auto --auto-proposals=12 --auto-candidates=2
 ```
 
-实测时将 `--fixed-fps` 设置为源工程逻辑帧率。覆盖统计仅包含实际进入的生成入口与 IR 语句，不含 reporter、分支结果或所有输入路径。自动候选只能使用通过基线/原版对照的 tune 覆盖证据，最终 clean 工程不含计数器。当前普通优化基线已经包含部分旧算术候选时，搜索会按生成字节去重，不会为了产生候选而削弱优化。见[覆盖和原生算术实验](docs/coverage-probe.md)。
+For real-project testing, set `--fixed-fps` to the source project's logical frame rate. Coverage counts only generated entry points and IR statements actually executed, not reporter expressions, branch outcomes, or all input paths. Automatic candidates may use only tuning coverage evidence that passed baseline/original comparisons. The final clean project contains no counters. If the ordinary optimized baseline already includes some earlier arithmetic candidates, search deduplicates by generated bytes rather than weakening optimization just to create new candidates. See [coverage and native arithmetic experiments](docs/coverage-probe.md).
 
-## 覆盖引导的输入语料搜索
+## Coverage-guided input corpus search
 
 ```sh
 npm run coverage-corpus -- INPUT.sb3 corpus.json build/corpus --budget=8
-# 配置已有原版浏览器 oracle 后，对新增路径自动录制原版并对照
+# Once the original browser oracle is configured, automatically record and compare new paths
 npm run coverage-corpus -- INPUT.sb3 corpus.json build/verified-corpus --budget=8 --oracle
 ```
 
-由已验证的输入种子出发，变异逻辑帧长度、按键保持、键盘脉冲或显式鼠标点击。只把带来新增执行位置且插桩/clean 轨迹一致的路径加入探索队列；若原版确实不同则隔离反例。原版匹配路径和只有原生回归的路径分别统计，不能混为行为一致性。见[覆盖引导语料](docs/coverage-corpus.md)。
+Starting with validated input seeds, the search mutates logical frame horizons, key holds, keyboard pulses, or explicit mouse clicks. Only paths with additional execution sites and matching instrumented/clean traces are added to the exploration queue; genuine differences from the original are quarantined as counterexamples. Paths that match the original and paths that pass only native regression checks are counted separately and must not be conflated with behavioral equivalence. See the [coverage-guided corpus](docs/coverage-corpus.md).
 
-持续扩展语料时加 `--cache=build/evidence --resume=上轮/report.json`。旧报告只提供输入；缓存必须通过源码、运行时、引擎、场景和完整原始观察记录重新验证。
+To continue expanding the corpus, add `--cache=build/evidence --resume=previous-run/report.json`. The previous report only supplies inputs; cached evidence must be revalidated against the source, runtime, engine, scenarios, and complete original observations.
