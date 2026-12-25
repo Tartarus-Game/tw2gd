@@ -27,7 +27,13 @@ function report(id: number, progress: CompileProgress, previous: number): number
     runtime: `Assembling the Godot runtime${countEn}…`,
     zip: `Compressing ZIP (${Math.round(progress.completed)}%)…`,
   };
-  scope.postMessage({id, type: 'progress', value, message: messagesEn[progress.phase], messageZh: messagesZh[progress.phase]});
+  const messagesJa = {
+    parse: 'SB3 を解析して TurboWarp IR に変換中…',
+    targets: `スプライト、アセット、GDScript を生成中${count}…`,
+    runtime: `Godot ランタイムを組み立て中${count}…`,
+    zip: `ZIP を圧縮中（${Math.round(progress.completed)}%）…`,
+  };
+  scope.postMessage({id, type: 'progress', value, message: messagesEn[progress.phase], messageZh: messagesZh[progress.phase], messageJa: messagesJa[progress.phase]});
   return value;
 }
 

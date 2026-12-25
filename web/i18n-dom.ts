@@ -1,4 +1,4 @@
-import {staticTranslations} from './i18n.ts';
+import {staticTranslations, staticTranslationsJa, msg, translate} from './i18n.ts';
 import type {Language} from './i18n.ts';
 
 /** Capture only static interface text before creating controls or loading projects.
@@ -12,9 +12,11 @@ export function bindStaticTranslations(root: HTMLElement): (language: Language) 
     const original = text.data;
     const en = original.trim();
     const zh = staticTranslations[en];
-    if (!zh) continue;
+    const ja = staticTranslationsJa[en];
+    if (!zh || !ja) continue;
+    const translations = msg(en, zh, ja);
     bindings.push(language => {
-      text.data = language === 'zh-CN' ? original.replace(en, zh) : original;
+      text.data = original.replace(en, () => translate(translations, language));
     });
   }
   for (const node of root.querySelectorAll<HTMLElement>('[aria-label], meta[name="description"]')) {
@@ -22,7 +24,8 @@ export function bindStaticTranslations(root: HTMLElement): (language: Language) 
       const en = node.getAttribute(attribute);
       if (!en) continue;
       const zh = staticTranslations[en];
-      if (zh) bindings.push(language => node.setAttribute(attribute, language === 'zh-CN' ? zh : en));
+      const ja = staticTranslationsJa[en];
+      if (zh && ja) bindings.push(language => node.setAttribute(attribute, translate(msg(en, zh, ja), language)));
     }
   }
   return language => {

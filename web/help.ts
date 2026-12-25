@@ -322,3 +322,159 @@ export const optionHelpEn: Record<string, OptionHelp> = {
     "body": "Experimental and disabled by default. Proven sites can use native GDScript numeric operations and types, potentially improving performance. Floating-point values, divide-by-zero, NaN, Infinity and coercion boundaries require careful testing. Enable site by site alongside profiles, counterexample review and complete replay."
   }
 };
+
+/** Japanese option help. Keep CLI flags and source identifiers unchanged. */
+export const optionHelpJa: Record<string, OptionHelp> = {
+  "vsync": {
+    "title": "垂直同期（vsync）",
+    "body": "既定で有効です。Godot の描画をディスプレイのリフレッシュレートに同期し、画面のティアリングを抑えます。無効にすると vsync_mode=0 が出力されます（--no-vsync）。ティアリングや CPU・GPU 使用率が増える可能性があります。Scratch の論理クロックには影響しません。"
+  },
+  "optimization": {
+    "title": "最適化プリセット",
+    "body": "最適化プリセットは数値パラメーターの特殊化と定数回繰り返しの簡略化を有効にします。ベースライン（--baseline）は両方を無効化します。カスタムでは profile.numericParameters と profile.literalRepeat を個別に設定できます。診断情報とリプレイ結果で出力を検証してください。"
+  },
+  "readability-preset": {
+    "title": "可読性プリセット",
+    "body": "既定の読みやすさ優先では nativeTypedArithmetic 以外の全項目が有効です。コンパクト（--compact）は17項目すべてを無効化します。カスタムでは各項目を個別に変更できます。対応 CLI は --readable-KEY、--no-readable-KEY、--readability=LIST です。"
+  },
+  "source-bound": {
+    "title": "ソースバインドモード",
+    "body": "元の IR の識別情報を維持し、source-map-2 を選択します（--source-bound）。エントリープロファイルとカバレッジ計測は自動的にこのモードを有効にします。lift や C# ホットスポットとの併用はできません。デバッグ、再現、エントリー単位の検証に使用します。"
+  },
+  "include-ir": {
+    "title": "TurboWarp IR を含める",
+    "body": "tw-ir.json を ZIP に含めます（--ir）。スクリプト、プロシージャのバリアント、型マスク、ブロック ID、診断情報を含みます。ZIP が大きくなり、プロジェクト構造も含まれるため、解析時に使用してください。エラーがある場合、公開ブラウザー UI ではダウンロードできません。"
+  },
+  "numeric-parameters": {
+    "title": "数値パラメーターの特殊化",
+    "body": "profile.numericParameters を設定します。静的解析でパラメーターの型が証明された場合、数値型を使用して実行時の型変換を削減します。最適化では有効、ベースラインでは無効です。定数回繰り返しの簡略化とは独立しており、証明できない呼び出しは互換性を維持します。差分リプレイで検証してください。"
+  },
+  "literal-repeat": {
+    "title": "定数回繰り返しの簡略化",
+    "body": "profile.literalRepeat を設定します。静的に証明された固定回数のループを簡略化するため、スケジューラー負荷が減る一方で出力サイズが増える場合があります。動的な回数は定数として扱いません。最適化では有効、ベースラインでは無効です。数値パラメーターの特殊化と併用できます。"
+  },
+  "lift": {
+    "title": "ボーン処理のリフト（--lift）",
+    "body": "既定は off です。実験的な bones モードは骨格・位置処理のプロシージャをリフトし、反復呼び出しや状態の読み取りを減らします。可観測性の解析で認められた処理のみ対象です。ソースバインドモードと併用せず、状態トレースと描画結果を比較してください。"
+  },
+  "collision": {
+    "title": "当たり判定モード（--collision）",
+    "body": "既定の off では互換処理を使用します。実験的な analytic モードはピクセルの読み取りを減らせる場合があります。複雑なコスチューム、回転、ペンの色検出では互換処理へのフォールバックや差異が生じる場合があります。状態トレースと描画結果を比較してください。"
+  },
+  "sparse-textures": {
+    "title": "スパース PNG テクスチャ",
+    "body": "CLI は --sparse-textures です。透明領域の多い大型 PNG をページ化されたタイルに分割し、非透明ピクセルを含むタイルだけを確保して VRAM 使用量を削減します。論理サイズと判定境界は維持します。小さく密な画像では効果が限定的です。pen.stamp など元のテクスチャが必要な処理はパックしません。"
+  },
+  "trim-textures": {
+    "title": "アルファトリミングのしきい値",
+    "body": "CLI は --trim-textures=ALPHA です。0–1 は無効、2–255 は有効です。アルファの境界ボックスとページテーブルで透明な周辺部を除去します。しきい値が高いほど低アルファのピクセルも除去され、縁の見た目が変わる場合があります。論理サイズは維持します。ネイティブアセットリソースが必要で、ペンのスタンプと併用できません。"
+  },
+  "csharp-hotspots": {
+    "title": "C# 数値演算ホットスポット",
+    "body": "CLI は --csharp-hotspots です。静的な制約を満たす同期型の数値演算ホットスポットに HotKernels.cs と Tw2gd.csproj を生成します。ブラウザーは C# をコンパイルしません。Godot .NET と .NET SDK が必要で、その他の処理は GDScript のままです。ソースバインドモードとは併用できません。"
+  },
+  "coverage-probe": {
+    "title": "カバレッジ計測",
+    "body": "CLI は --coverage-probe です。実行されたエントリーと文を記録する計測用プロジェクトおよび coverage-sites.json を生成します。正式リリースに使用しないでください。ソースバインドモードを自動的に有効化し、クロージャ、演算子、マネージドコードの計測とは分離します。カバレッジは動作の等価性を証明するものではありません。"
+  },
+  "zip-level": {
+    "title": "ZIP 圧縮レベル",
+    "body": "変更するのは ZIP コンテナーのみで、GDScript は変わりません。0 は STORE、1–9 は DEFLATE、既定値は6です。高いレベルは ZIP を小さくできる反面、時間とメモリーが増える場合があります。ZIP のバイト列ではなく、展開したファイルを比較してください。"
+  },
+  "operator-mode": {
+    "title": "ネイティブ演算子モード",
+    "body": "CLI は --operators=off|probe|guarded|trial です。off は無効、probe は観測データとサイト情報を出力、guarded は証明済みまたは設定済みサイトのみ使用、trial は現在の SB3 と一致するプロファイルが必要で、レビュー結果を使用できます。trial は動作の等価性を自動的に証明しません。"
+  },
+  "function-mode": {
+    "title": "ネイティブ関数モード",
+    "body": "CLI は --functions です。ネイティブ演算子とは独立して関数を設定します。既定の inherit では演算子モードと同じ設定となり、off、probe、guarded、trial も選択できます。trial は現在の SB3 と一致するプロファイルが必要です。レビューの例外許可で無効な型や定義域のエラーを上書きすることはできません。"
+  },
+  "allow-reviewed-deviations": {
+    "title": "レビュー済みの差異を許可",
+    "body": "CLI は --allow-reviewed-deviations で、既定では無効です。手動レビューで明示的に許可された既知の差異があるサイトだけを認めます。無効な型や定義域のエラーは許可できず、未観測のサイトを証明済みにはしません。有効にする前に operator-review レポートの具体的な反例を確認してください。"
+  },
+  "operator-profile": {
+    "title": "演算子の観測プロファイル",
+    "body": "CLI は --operator-profile=REPORT.json です。trial モードでは tw2gd/operator-profile-1 形式のファイルが必須で、観測回数、選択したサイト、元の SB3 の SHA-256 を含みます。ファイルはローカルでのみ読み込みます。ソースの不一致、未観測または却下済みのサイトはエラーになります。"
+  },
+  "operator-decisions": {
+    "title": "手動レビュー結果",
+    "body": "CLI は --review-decisions=DECISIONS.json で trial モードでのみ使用します。Review ID ごとに native または compat を選び、理由を記録します。既知の差異に native を選ぶには例外許可も必要です。invalid な結果は許可できません。JSON の最上位はオブジェクトで、容量は最大4 MB です。"
+  },
+  "names-overlay": {
+    "title": "命名エイリアス",
+    "body": "CLI は --names=ALIAS.json です。ターゲット、変数 ID、プロシージャのバリアントの生成名を上書きしますが、名前から動作を推測することはありません。未知のターゲット・ID、重複名、GDScript の予約語、自動生成用の接頭辞は拒否します。最上位の形式は { \"targets\": { ... } } で、最大4 MB です。"
+  },
+  "entry-profile": {
+    "title": "エントリープロファイル",
+    "body": "CLI は --entry-profile=FILE.json です。エントリー ID ごとに literalRepeat、foldDegrees、numericParameters などを設定し、ソースバインドモードを有効にします。format と source は現在の SB3 と一致する必要があります。自動探索結果を再現し、entry-profiles.json を出力します。lift、C# ホットスポット、その他のグローバル変換とは併用しないでください。"
+  },
+  "readability-splitAssets": {
+    "title": "アセットデータの分離（splitAssets）",
+    "body": "既定で有効です。コスチュームと音声のメタデータを個別のアセットスクリプトや .tres ファイルに分離し、スプライトスクリプトを簡潔で編集しやすくします。無効にすると別の出力にインライン展開される場合があります。nativeAssetResources と組み合わせてアセットの形式を決定します。"
+  },
+  "readability-formatData": {
+    "title": "データの整形（formatData）",
+    "body": "既定で有効です。生成された変数、リスト、データリテラルを値や順序を変えずに整形します。無効にすると空白やファイルサイズは減りますが、長いデータ行が確認しにくい場合があります。Scratch のリストのインデックス処理は変更しません。"
+  },
+  "readability-wrapExpressions": {
+    "title": "式の折り返し（wrapExpressions）",
+    "body": "既定で有効です。文字列、コメント、リテラルを変更せず、正しい GDScript の区切りで長い式を折り返します。無効にすると行数は減る一方、非常に長い行が生成される場合があります。ソースマップは折り返し後の位置を記録します。"
+  },
+  "readability-sourceMap": {
+    "title": "ソースマップの生成（sourceMap）",
+    "body": "既定で有効です。source-map.json を出力し、生成位置とターゲット、エントリー、ブロック ID を対応付けます。デバッグやレビューに利用できます。無効にするとこのファイルは出力されず、出力サイズが減ります。ソースバインドモードでは source-map-2 を使用します。"
+  },
+  "readability-contextFreeProcedures": {
+    "title": "コンテキスト非依存のプロシージャ（contextFreeProcedures）",
+    "body": "既定で有効です。可能な場合はプロシージャの呼び出し元コンテキストへの依存を減らし、隠れた状態と冗長な引数渡しを削減します。証拠が足りない場合は呼び出し規約を維持します。すべてのカスタムブロックが純粋関数になるわけではありません。"
+  },
+  "readability-mathHelpers": {
+    "title": "数学ヘルパー（mathHelpers）",
+    "body": "既定で有効です。呼び出しごとに型変換を繰り返し生成せず、再利用可能な Scratch 互換の数学ヘルパーを抽出します。無効にするとインライン展開が増える場合があります。sMathClass も有効なら sMath 名前空間にまとめられます。"
+  },
+  "readability-typedState": {
+    "title": "型付き状態（typedState）",
+    "body": "既定で有効です。静的解析で型が証明された状態では、より具体的な GDScript 型を使い、変数やスプライト状態の Variant 変換を減らします。型の証拠が不足する場合は互換型を維持します。nativeTypedArithmetic とは独立しています。"
+  },
+  "readability-commandProcedures": {
+    "title": "命令型プロシージャ（commandProcedures）",
+    "body": "既定で有効です。生成される文を命令型プロシージャとして構成し、読みやすさと呼び出し境界を改善します。無効にすると以前の構成に戻り、バイト単位の比較結果が変わる場合があります。コードの形だけでなく差分リプレイで動作を検証してください。"
+  },
+  "readability-collapseCasts": {
+    "title": "型変換の簡略化（collapseCasts）",
+    "body": "既定で有効です。cast.toNumber や cast.toBoolean など冗長であると証明できる変換を削除し、実行時の負荷を減らします。特殊な数値、文字列の型変換、プロシージャ呼び出しに必要な変換は維持します。エントリープロファイルで個別に上書きできます。"
+  },
+  "readability-arithmeticHelpers": {
+    "title": "算術ヘルパー（arithmeticHelpers）",
+    "body": "既定で有効です。除算、剰余、精度などの Scratch と GDScript の差異を吸収する再利用可能なヘルパーを抽出します。無効にすると式のインライン展開が増える場合があります。ネイティブ算術を使用する場合は個別に検証してください。"
+  },
+  "readability-numericArguments": {
+    "title": "数値引数（numericArguments）",
+    "body": "既定で有効です。すべての呼び出しサイトが数値型ならパラメーターを float にして変換を減らします。全体の証明がなければ Variant を維持します。エントリープロファイルではプロシージャのシグネチャキーごとに上書きできます。"
+  },
+  "readability-foldDegrees": {
+    "title": "角度定数の畳み込み（foldDegrees）",
+    "body": "既定で有効です。証明可能な角度計算や向きの定数を畳み込み、三角関数と正規化の繰り返しを減らします。動的な向き、乱数、モデル化されていない副作用がある場合は畳み込めません。エントリープロファイルで設定できます。"
+  },
+  "readability-sMathClass": {
+    "title": "sMath 名前空間（sMathClass）",
+    "body": "既定で有効です。number、add、sin_deg などの互換ヘルパーを sMath 名前空間にまとめ、GDScript のグローバル関数との衝突を防ぎます。無効にすると以前のグローバル名を使用しますが、Scratch の変換ルールは変わりません。"
+  },
+  "readability-signalBroadcasts": {
+    "title": "ネイティブブロードキャストシグナル（signalBroadcasts）",
+    "body": "既定で有効です。並行処理を行うプロジェクトにネイティブ Godot シグナルバスと events.gd を生成し、ブロードキャストの文字列検索を減らします。単純なプロジェクトではスケジューラーが不要な場合もあります。無効にすると以前の互換処理を使用します。ブロードキャストの順序とクローンの動作を比較してください。"
+  },
+  "readability-nativeInputMap": {
+    "title": "ネイティブ InputMap（nativeInputMap）",
+    "body": "既定で有効です。プロジェクトのキーに基づき、Godot の InputMap アクションと INPUT_ACTIONS を生成します。Godot エディターから編集できます。無効にすると互換入力処理に戻ります。特殊キー、Unicode、複数の入力デバイスを検証してください。"
+  },
+  "readability-nativeAssetResources": {
+    "title": "ネイティブアセットリソース（nativeAssetResources）",
+    "body": "既定で有効です。エディターから編集できる .tres リソースを生成します。スパーステクスチャとアルファトリミングに使用します。無効にすると GDScript のアセットデータに戻ります。欠損や未対応のアセットは無視せず診断情報を出力します。"
+  },
+  "readability-nativeTypedArithmetic": {
+    "title": "ネイティブ型付き算術（nativeTypedArithmetic）",
+    "body": "実験的な項目で、既定では無効です。証明済みのサイトでは、ネイティブ GDScript の数値演算と型を使用して性能が向上する場合があります。浮動小数点、ゼロ除算、NaN、Infinity、型変換の境界を慎重に検証してください。プロファイル、反例レビュー、完全なリプレイと併せてサイト単位で有効にしてください。"
+  }
+};

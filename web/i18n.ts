@@ -1,9 +1,9 @@
 /** Interface-only translations. The compiler and project data are never changed. */
-export type Language = 'en' | 'zh-CN';
-export type Message = {en: string; zh: string};
-export const msg = (en: string, zh: string): Message => ({en, zh});
+export type Language = 'en' | 'zh-CN' | 'ja';
+export type Message = {en: string; zh: string; ja: string};
+export const msg = (en: string, zh: string, ja: string): Message => ({en, zh, ja});
 export const translate = (message: Message, language: Language): string =>
-  language === 'zh-CN' ? message.zh : message.en;
+  language === 'zh-CN' ? message.zh : language === 'ja' ? message.ja : message.en;
 
 export const staticTranslations: Readonly<Record<string, string>> = {
   "tw2gd · Scratch to Godot": "tw2gd · Scratch 到 Godot",
@@ -98,9 +98,106 @@ export const staticTranslations: Readonly<Record<string, string>> = {
   "Language": "语言"
 };
 
+export const staticTranslationsJa: Readonly<Record<string, string>> = {
+  "tw2gd · Scratch to Godot": "tw2gd · Scratch から Godot へ",
+  "Bring Scratch into": "Scratch から",
+  "editable Godot.": "編集可能な Godot へ。",
+  "Choose an": "手元の",
+  "project, compile it into a Godot 4 project in your browser, and download the ZIP. No uploads. No black-box service.": "プロジェクトを選択すると、ブラウザー内で Godot 4 プロジェクトにコンパイルし、ZIP としてダウンロードできます。アップロードもブラックボックスのサービスも不要です。",
+  "Local compilation": "ローカルコンパイル",
+  "Editable GDScript": "編集可能な GDScript",
+  "Advanced configuration": "詳細設定に対応",
+  "Choose a project": "プロジェクトを選択",
+  "Scratch 3 project · One SB3 file": "Scratch 3 プロジェクト · SB3 ファイル1個",
+  "Drop your .sb3 here": ".sb3 ファイルをここにドロップ",
+  "Or click to select a file · Read only in your browser": "またはクリックして選択 · ファイルはブラウザー内でのみ読み込まれます",
+  "Hover over or focus any option to view its purpose, default value, CLI equivalent, and compatibility notes.": "各項目にカーソルを合わせるかキーボードでフォーカスすると、用途、既定値、対応する CLI オプション、互換性に関する説明が表示されます。",
+  "Basic output options": "基本出力オプション",
+  "Optimization, readability and source information": "最適化、可読性、ソース情報",
+  "Enable vertical sync": "垂直同期を有効にする",
+  "CLI default vsync; disable with --no-vsync": "CLI の既定値は vsync。有効化を解除するには --no-vsync",
+  "Optimization preset": "最適化プリセット",
+  "Optimized (default)": "最適化（既定）",
+  "Baseline (--baseline)": "ベースライン（--baseline）",
+  "Customize both optimizations": "2つの最適化を個別に設定",
+  "Readability preset": "可読性プリセット",
+  "Readable (default)": "読みやすさ優先（既定）",
+  "Compact (--compact)": "コンパクト（--compact）",
+  "Customize all 17 options": "17項目を個別に設定",
+  "Source-bound mode": "ソースバインドモード",
+  "Preserve original IR identity and disable some optimizations": "元の IR の識別情報を維持し、一部の最適化を無効化",
+  "Include tw-ir.json": "tw-ir.json を含める",
+  "Include source project data; equivalent to --ir": "元のプロジェクトデータを含める。CLI の --ir に相当",
+  "Custom optimization": "カスタム最適化",
+  "Numeric parameter specialization": "数値パラメーターの特殊化",
+  "Constant repeat simplification": "定数回繰り返しの簡略化",
+  "Advanced compiler options": "詳細コンパイルオプション",
+  "Experimental backends, native operators, JSON profiles and all readability options": "実験的バックエンド、ネイティブ演算子、JSON プロファイル、全可読性設定",
+  "These options map directly to the production compiler. Experimental options may change output or require an additional runtime. Incompatible combinations produce explicit errors rather than being silently ignored.": "これらのオプションは実際のコンパイラーに直接対応します。実験的な設定は出力を変更したり、追加のランタイムを必要としたりする場合があります。互換性のない組み合わせは無視せず、明示的にエラーとして報告します。",
+  "Generation, textures and download": "生成、テクスチャ、ダウンロード",
+  "Bone lifting (--lift)": "ボーン処理のリフト（--lift）",
+  "Off": "オフ",
+  "bones (experimental)": "bones（実験的）",
+  "Collision mode (--collision)": "当たり判定モード（--collision）",
+  "analytic (experimental)": "analytic（実験的）",
+  "Sparse PNG textures": "スパース PNG テクスチャ",
+  "--sparse-textures; reduce VRAM usage for sparse costumes": "--sparse-textures：透明領域の多いコスチュームの VRAM 使用量を削減",
+  "Alpha trimming threshold": "アルファトリミングのしきい値",
+  "0–1: off; 2–255: enable --trim-textures": "0–1：無効、2–255：--trim-textures を有効化",
+  "C# numeric hotspots": "C# 数値演算ホットスポット",
+  "--csharp-hotspots; generate a C# project without compiling it": "--csharp-hotspots：C# プロジェクトを生成（コンパイルは行いません）",
+  "Coverage probes": "カバレッジ計測",
+  "--coverage-probe; generate an instrumented project for verification": "--coverage-probe：検証用の計測コードを含むプロジェクトを生成",
+  "ZIP compression level": "ZIP 圧縮レベル",
+  "0: STORE; 1–9: DEFLATE; default 6": "0：STORE、1–9：DEFLATE、既定値は6",
+  "17 readability and code generation options": "可読性・コード生成の17項目",
+  "Select Custom above to edit each option": "上のカスタム設定を選択すると個別に変更できます",
+  "Equivalent to --readable-KEY / --no-readable-KEY. nativeTypedArithmetic is off by default; all others are on.": "CLI の --readable-KEY / --no-readable-KEY に相当。nativeTypedArithmetic は既定で無効、それ以外は有効です。",
+  "Native operators and functions": "ネイティブ演算子と関数",
+  "Operator mode (--operators)": "演算子モード（--operators）",
+  "Function mode (--functions)": "関数モード（--functions）",
+  "Inherit operator mode (default)": "演算子モードと同じ（既定）",
+  "Allow reviewed deviations": "レビュー済みの差異を許可",
+  "--allow-reviewed-deviations; for manual review only": "--allow-reviewed-deviations：手動レビュー専用",
+  "Operator observation profile (--operator-profile)": "演算子の観測プロファイル（--operator-profile）",
+  "Required in trial mode; must match the current SB3": "trial モードで必須。現在の SB3 と一致する必要があります",
+  "Review decisions (--review-decisions)": "レビュー結果（--review-decisions）",
+  "Available only in trial mode": "trial モードでのみ使用可能",
+  "JSON naming and entry profiles": "JSON 命名・エントリープロファイル",
+  "Read locally; max 4 MB per file": "ローカルで読み込み、1ファイル最大4 MB",
+  "Naming aliases (--names)": "命名エイリアス（--names）",
+  "Reviewable naming overrides for variables, procedures and parameters": "変数、プロシージャ、パラメーターの名前を追跡可能な形で上書き",
+  "Entry profile (--entry-profile)": "エントリープロファイル（--entry-profile）",
+  "Auto-enables source-bound mode; must match the current SB3": "ソースバインドモードを自動的に有効化。現在の SB3 との一致が必要",
+  "Compile and generate ZIP": "コンパイルして ZIP を生成",
+  "Download project": "プロジェクトをダウンロード",
+  "Extract into a new directory and open project.godot in Godot 4": "新しいフォルダーに展開し、Godot 4 で project.godot を開いてください",
+  "Sprites / stage": "スプライト / ステージ",
+  "Generated files": "生成ファイル数",
+  "ZIP size": "ZIP サイズ",
+  "Download Godot project .zip": "Godot プロジェクト .zip をダウンロード",
+  "Three things to know before downloading": "ダウンロード前にご確認ください",
+  "Local first": "ローカル処理を優先",
+  "SB3 compilation runs in this page's Web Worker. JSON configuration is also read locally. The page has no upload interface. GitHub Pages only hosts these static files.": "SB3 はこのページの Web Worker でコンパイルし、JSON 設定もローカルで読み込みます。アップロード機能はありません。GitHub Pages は静的ファイルのみを配信します。",
+  "Compatibility": "互換性",
+  "Only the Scratch / TurboWarp subset implemented in this repository is supported. Extensions, remote resources and unsupported blocks produce diagnostics rather than being silently ignored.": "このリポジトリで実装されている Scratch / TurboWarp の機能のみ対応しています。拡張機能、外部リソース、未対応ブロックは無視せず、診断情報を表示します。",
+  "Audio limitations": "音声の制限",
+  "The browser does not run FFmpeg. Convert MP4 / AAC audio to WAV, MP3 or Ogg first. PCM and mono IMA ADPCM WAV are supported directly.": "ブラウザーでは FFmpeg を実行しません。MP4 / AAC 音声は事前に WAV、MP3、Ogg に変換してください。PCM およびモノラル IMA ADPCM の WAV に直接対応しています。",
+  "View the project and full documentation ↗": "プロジェクトと詳細ドキュメントを見る ↗",
+  "Get Godot 4 ↗": "Godot 4 を入手 ↗",
+  "Compile Scratch 3 SB3 files into editable Godot 4 projects locally in your browser.": "ブラウザー内で Scratch 3 の SB3 ファイルを編集可能な Godot 4 プロジェクトにコンパイルします。",
+  "Features": "主な機能",
+  "Compilation progress": "コンパイルの進捗",
+  "Language": "言語"
+};
+
+export function normalizeLanguage(value: unknown): Language {
+  return value === 'zh-CN' || value === 'ja' ? value : 'en';
+}
+
 export function savedLanguage(storage?: Pick<Storage, 'getItem'>): Language {
   try {
-    return storage?.getItem('tw2gd-language') === 'zh-CN' ? 'zh-CN' : 'en';
+    return normalizeLanguage(storage?.getItem('tw2gd-language'));
   } catch {
     return 'en';
   }
