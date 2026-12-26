@@ -1,17 +1,16 @@
-name: Deploy GitHub Pages
+name: Validate Godot compiler
 
 on:
   push:
-    branches: [main]
+    branches: [main, "codex/**"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: validate-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -32,30 +31,19 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Check Node and browser TypeScript
-        run: |
-          pnpm typecheck
-          pnpm typecheck:web
-      - name: Build the local compiler site
-        run: pnpm build:web
-        env:
-          TW2GD_BUILD_TIMEZONE: Asia/Shanghai
-      - name: Test browser platform adapters
-        run: pnpm test:web
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-      - name: Upload the static site
-        uses: actions/upload-pages-artifact@v3
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Build compiler
+        run: pnpm build
+      - name: Run test suite
+        run: pnpm test
+      - name: Upload compiler artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          path: build/web
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          name: tw2gd-build-${{ github.sha }}
+          path: |
+            dist
+            runtime
+            docs/pen-hotpath-review.md
+          if-no-files-found: error
