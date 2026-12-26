@@ -31,6 +31,22 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Install Godot 4.8
+        shell: bash
+        run: |
+          set -euo pipefail
+          install_dir="$RUNNER_TEMP/godot-4.8"
+          mkdir -p "$install_dir/bin"
+          curl --fail --location --retry 3 \
+            "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip" \
+            --output "$RUNNER_TEMP/godot-4.8.zip"
+          unzip -q "$RUNNER_TEMP/godot-4.8.zip" -d "$install_dir"
+          cat > "$install_dir/bin/godot" <<EOF
+          #!/usr/bin/env bash
+          exec "$install_dir/Godot_v4.8-stable_linux.x86_64" --headless "\$@"
+          EOF
+          chmod +x "$install_dir/Godot_v4.8-stable_linux.x86_64" "$install_dir/bin/godot"
+          echo "$install_dir/bin" >> "$GITHUB_PATH"
       - name: Typecheck
         run: pnpm typecheck
       - name: Build compiler
