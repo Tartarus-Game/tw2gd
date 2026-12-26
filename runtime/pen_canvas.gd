@@ -1,41 +1,125 @@
 extends Node2D
-# Only the pending frame's commands are retained. The viewport is the persistent
-# 480x360 paint surface; completed batches are freed after rendering.
-
-class StrokeBatch extends Node2D:
-	var strokes: Array = []
-	func _draw() -> void:
-		for stroke in strokes:
-			var start: Vector2 = stroke[0]
-			var finish: Vector2 = stroke[1]
-			var radius: float = stroke[2] * 0.5
-			var ink: Color = stroke[3]
-			if start.is_equal_approx(finish):
-				draw_circle(start, radius, ink, true, -1.0, true)
-				continue
-			# One capsule polygon, so translucent caps don't double-blend.
-			var angle := (finish - start).angle()
-			var polygon := PackedVector2Array()
-			for i in range(13):
-				polygon.append(finish + Vector2.from_angle(angle - PI/2.0 + PI*i/12.0) * radius)
-			for i in range(13):
-				polygon.append(start + Vector2.from_angle(angle + PI/2.0 + PI*i/12.0) * radius)
-			draw_colored_polygon(polygon, ink)
+# Persistent stage-sized Pen surface backed by RenderingServer draw lists and a
+# dynamic shelf atlas + shared RGBA32F parameter LUT shader.
+#
+# Strokes, unshaded stamps, and color/brightness/ghost stamps are ALL merged
+# into ONE CanvasItem and ONE draw call while preserving strict painter's order.
+# Only geometric warp shaders (fisheye/whirl/pixelate/mosaic), oversized
+# textures (> 512x512), or atlas/LUT overflow break the batch.
+#
+# In windowed GPU mode, touching_color() reads directly from the rendered GPU
+# surface (flushed mid-frame on demand and cached until the next Pen mutation)
+# instead of re-rasterizing stamps on the CPU in GDScript. In headless mode,
+# the exact CPU rasterizer remains active for offline reference tests.
 
 var surface: SubViewport
+var canvas_root: Node2D
+var premul_material: ShaderMaterial
+var patch_vp: SubViewport
+var patch_root: Node2D
+var patch_items: Array[RID] = []
+var patch_cache_key: Array = []
+var patch_cache_data := PackedByteArray()
+var patch_cache_origin := Vector2i.ZERO
+var pen_rev := 0
+const PATCH_SIZE := 64
 var pending: Array = []
+var active_items: Array[RID] = []
+var item_pool: Array[RID] = []
+var shader_pool: Array[ShaderMaterial] = []
+var shader_pool_cursor := 0
 var clear_pending := true
 var in_flight := false
 var trace_enabled := false
 var trace_events: Array = []
+var metrics_enabled := false
+var metrics_submission := 0
+var metrics_started_usec := 0
+var metrics_commands := 0
+var metrics_strokes := 0
+var metrics_stamps := 0
+var metrics_batches := 0
+var metrics_vertices := 0
+var metrics_indices := 0
+var metrics_atlas_misses := 0
+var metrics_standalone_stamps := 0
+var metrics_gpu_readbacks := 0
+var metrics_frame_us := 0
+var metrics_frame_samples := PackedInt64Array()
+var fast_pen := false
 var headless := false
 var has_ink := false
 var cpu_enabled := false
 var cpu_ink: Image
+var gpu_image: Image
+var gpu_data: PackedByteArray
+var gpu_dirty := true
 const CPU_TILE := 32
 var cpu_pending: Dictionary = {}
 var stage_width := 480
 var stage_height := 360
+const EFFECT_SHADER = preload("res://compat/effects.gdshader")
+const BATCH_SHADER = preload("res://compat/pen_batch.gdshader")
+const EFFECT_UNIFORMS := ["hue_shift", "fisheye", "whirl", "pixelate", "mosaic", "brightness", "ghost"]
+const Collision = preload("res://compat/collision.gd")
+
+const ATLAS_SIZE := 2048
+const ATLAS_MAX_DIM := 1024
+const ATLAS_PAD := 1
+const MAX_PARAM_SLOTS := 256
+const STROKE_UV := Vector2(-1.0, -1.0)
+const CAP_SEGMENTS := 12
+const DOT_SEGMENTS := 16
+const DOT8_SEGMENTS := 8
+
+var atlas_image: Image
+var atlas_texture: ImageTexture
+var atlas_entries: Dictionary = {}
+var atlas_x := 0
+var atlas_y := 0
+var atlas_row_h := 0
+var atlas_dirty := false
+var atlas_full_this_frame := false
+
+var param_image: Image
+var param_texture: ImageTexture
+var param_material: ShaderMaterial
+var param_map: Dictionary = {}
+var param_count := 0
+var param_dirty := false
+
+var b_pts := PackedVector2Array()
+var b_uvs := PackedVector2Array()
+var b_cols := PackedColorArray()
+var b_idxs := PackedInt32Array()
+var empty_bones := PackedInt32Array()
+var empty_weights := PackedFloat32Array()
+
+static var _dot_cos: PackedFloat32Array
+static var _dot_sin: PackedFloat32Array
+static var _dot8_cos: PackedFloat32Array
+static var _dot8_sin: PackedFloat32Array
+
+func _parent_flag(name: String) -> bool:
+	var parent := get_parent()
+	return parent != null and parent.get(name) == true
+
+static func _ensure_trig() -> void:
+	if _dot_cos.size() == DOT_SEGMENTS:
+		return
+	_dot_cos.resize(DOT_SEGMENTS)
+	_dot_sin.resize(DOT_SEGMENTS)
+	for i in DOT_SEGMENTS:
+		var a := TAU * float(i) / float(DOT_SEGMENTS)
+		_dot_cos[i] = cos(a)
+		_dot_sin[i] = sin(a)
+	_dot8_cos.resize(DOT8_SEGMENTS)
+	_dot8_sin.resize(DOT8_SEGMENTS)
+	for i in DOT8_SEGMENTS:
+		var a8 := TAU * float(i) / float(DOT8_SEGMENTS)
+		_dot8_cos[i] = cos(a8)
+		_dot8_sin[i] = sin(a8)
+
 class StampSnapshot extends RefCounted:
 	var texture: Texture2D
 	var effects: Dictionary
@@ -70,13 +154,16 @@ class StampSnapshot extends RefCounted:
 		var key:=texture.get_instance_id()
 		if not collision_images.has(key): collision_images[key]=texture.get_image()
 		return collision_images[key]
-const Collision=preload("res://collision.gd")
 
 func _ready() -> void:
 	stage_width=get_parent().stage_width
 	stage_height=get_parent().stage_height
+	fast_pen = _parent_flag("fast_pen")
 	headless = DisplayServer.get_name() == "headless"
-	if cpu_enabled:
+	metrics_enabled = "--pen-metrics" in OS.get_cmdline_user_args()
+	# Only maintain the GDScript CPU rasterizer in headless mode; windowed runs
+	# render on the GPU and read back the cached surface on demand.
+	if cpu_enabled and headless:
 		cpu_ink=Image.create_empty(stage_width,stage_height,false,Image.FORMAT_RGBA8)
 		cpu_ink.fill(Color(0,0,0,0))
 	trace_enabled = "--trace-visual" in OS.get_cmdline_user_args()
@@ -86,27 +173,179 @@ func _ready() -> void:
 	surface = SubViewport.new()
 	surface.size = Vector2i(stage_width,stage_height)
 	surface.transparent_bg = true
+	surface.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_NEAREST
 	surface.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	surface.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
 	add_child(surface)
+	canvas_root = Node2D.new()
+	surface.add_child(canvas_root)
 	var display := Sprite2D.new()
 	display.centered = false
 	display.texture = surface.get_texture()
 	var alpha_shader := Shader.new()
 	alpha_shader.code = "shader_type canvas_item; render_mode unshaded, blend_premul_alpha;"
-	var blend := ShaderMaterial.new()
-	blend.shader = alpha_shader
-	display.material = blend
+	premul_material = ShaderMaterial.new()
+	premul_material.shader = alpha_shader
+	display.material = premul_material
 	add_child(display)
 	RenderingServer.frame_post_draw.connect(_complete_batch)
 
+static func has_non_ghost_effect(effects: Dictionary) -> bool:
+	return (
+		effects.color != 0.0
+		or effects.fisheye != 0.0
+		or effects.whirl != 0.0
+		or effects.pixelate != 0.0
+		or effects.mosaic != 0.0
+		or effects.brightness != 0.0
+	)
+
+static func has_warp_effect(effects: Dictionary) -> bool:
+	return (
+		effects.fisheye != 0.0
+		or effects.whirl != 0.0
+		or effects.pixelate != 0.0
+		or effects.mosaic != 0.0
+	)
+
+func _ensure_batch_resources() -> void:
+	_ensure_trig()
+	if not atlas_image:
+		atlas_image = Image.create_empty(ATLAS_SIZE, ATLAS_SIZE, false, Image.FORMAT_RGBA8)
+		atlas_image.fill(Color(0, 0, 0, 0))
+		atlas_texture = ImageTexture.create_from_image(atlas_image)
+		atlas_dirty = false
+	if not param_image:
+		param_image = Image.create_empty(MAX_PARAM_SLOTS, 1, false, Image.FORMAT_RGBAF)
+		param_image.fill(Color(0, 0, 0, 0))
+		param_texture = ImageTexture.create_from_image(param_image)
+		param_material = ShaderMaterial.new()
+		param_material.shader = BATCH_SHADER
+		param_material.set_shader_parameter("param_tex", param_texture)
+		param_dirty = false
+
+func _atlas_lookup(tex: Texture2D) -> Variant:
+	var id := tex.get_instance_id()
+	if atlas_entries.has(id):
+		return atlas_entries[id]
+	var tex_size := tex.get_size()
+	var tw := int(tex_size.x)
+	var th := int(tex_size.y)
+	if tw <= 0 or th <= 0 or tw > ATLAS_MAX_DIM or th > ATLAS_MAX_DIM or atlas_full_this_frame:
+		if metrics_enabled:
+			metrics_atlas_misses += 1
+		return null
+	if atlas_x + tw + ATLAS_PAD > ATLAS_SIZE:
+		atlas_x = 0
+		atlas_y += atlas_row_h + ATLAS_PAD
+		atlas_row_h = 0
+	if atlas_y + th + ATLAS_PAD > ATLAS_SIZE:
+		atlas_full_this_frame = true
+		if metrics_enabled:
+			metrics_atlas_misses += 1
+		return null
+	var src_img := tex.get_image()
+	if src_img == null or src_img.is_empty():
+		if metrics_enabled:
+			metrics_atlas_misses += 1
+		return null
+	if src_img.get_format() != Image.FORMAT_RGBA8:
+		src_img = src_img.duplicate()
+		src_img.convert(Image.FORMAT_RGBA8)
+	if src_img.has_mipmaps():
+		src_img = src_img.duplicate()
+		src_img.clear_mipmaps()
+	var dst := Vector2i(atlas_x, atlas_y)
+	atlas_image.blit_rect(src_img, Rect2i(0, 0, mini(tw, src_img.get_width()), mini(th, src_img.get_height())), dst)
+	atlas_dirty = true
+	atlas_x += tw + ATLAS_PAD
+	if th > atlas_row_h:
+		atlas_row_h = th
+	var inv_s := 1.0 / float(ATLAS_SIZE)
+	var uv_rect := Rect2(dst.x * inv_s, dst.y * inv_s, float(tw) * inv_s, float(th) * inv_s)
+	atlas_entries[id] = uv_rect
+	return uv_rect
+
+func _alloc_param_slot(hue_shift: float, brightness: float, ghost_alpha: float) -> int:
+	var key := Vector3(hue_shift, brightness, ghost_alpha)
+	if param_map.has(key):
+		return int(param_map[key])
+	if param_count >= MAX_PARAM_SLOTS:
+		return -1
+	var slot := param_count
+	param_count += 1
+	param_map[key] = slot
+	param_image.set_pixel(slot, 0, Color(hue_shift, brightness, ghost_alpha, 1.0))
+	param_dirty = true
+	return slot
+
+func _invalidate_gpu_cache() -> void:
+	gpu_dirty = true
+	pen_rev += 1
+	patch_cache_key.clear()
+
+func record_frame_time(frame_us: int) -> void:
+	metrics_frame_us = frame_us
+	if not metrics_enabled:
+		return
+	metrics_frame_samples.append(frame_us)
+	if metrics_frame_samples.size() > 120:
+		metrics_frame_samples.remove_at(0)
+
+func _frame_percentile(percent: float) -> int:
+	if metrics_frame_samples.is_empty():
+		return 0
+	var values: Array[int] = []
+	for sample in metrics_frame_samples:
+		values.append(int(sample))
+	values.sort()
+	var index := clampi(ceili(float(values.size()) * percent) - 1, 0, values.size() - 1)
+	return values[index]
+
+func _frame_max() -> int:
+	var result := 0
+	for sample in metrics_frame_samples:
+		result = maxi(result, int(sample))
+	return result
+
+func _acquire_item(draw_order: int) -> RID:
+	var ci: RID = item_pool.pop_back() if not item_pool.is_empty() else RenderingServer.canvas_item_create()
+	RenderingServer.canvas_item_clear(ci)
+	RenderingServer.canvas_item_set_material(ci, RID())
+	RenderingServer.canvas_item_set_parent(ci, canvas_root.get_canvas_item())
+	RenderingServer.canvas_item_set_draw_index(ci, draw_order)
+	RenderingServer.canvas_item_set_visible(ci, true)
+	active_items.append(ci)
+	return ci
+
+func _release_active_items() -> void:
+	for ci in active_items:
+		RenderingServer.canvas_item_clear(ci)
+		RenderingServer.canvas_item_set_material(ci, RID())
+		RenderingServer.canvas_item_set_visible(ci, false)
+		item_pool.append(ci)
+	active_items.clear()
+	shader_pool_cursor = 0
+
+func _acquire_shader_material() -> ShaderMaterial:
+	var mat: ShaderMaterial
+	if shader_pool_cursor < shader_pool.size():
+		mat = shader_pool[shader_pool_cursor]
+	else:
+		mat = ShaderMaterial.new()
+		mat.shader = EFFECT_SHADER
+		shader_pool.append(mat)
+	shader_pool_cursor += 1
+	return mat
+
 func clear_ink() -> void:
 	has_ink = false
-	if cpu_ink: cpu_ink.fill(Color(0,0,0,0))
+	if metrics_enabled:
+		metrics_commands += 1
+	_invalidate_gpu_cache()
+	if cpu_ink:
+		cpu_ink.fill(Color(0,0,0,0))
 	cpu_pending.clear()
-	for command in pending:
-		if command is Sprite2D:
-			command.free()
 	pending.clear()
 	clear_pending = true
 	if trace_enabled:
@@ -114,9 +353,13 @@ func clear_ink() -> void:
 
 func stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color) -> void:
 	has_ink = true
+	if metrics_enabled:
+		metrics_commands += 1
+		metrics_strokes += 1
+	_invalidate_gpu_cache()
+	var offset := 0.5 if diameter == 1.0 or diameter == 3.0 else 0.0
+	var origin := Vector2(stage_width / 2.0 + offset, stage_height / 2.0 - offset)
 	if cpu_ink:
-		var offset:=0.5 if diameter==1.0 or diameter==3.0 else 0.0
-		var origin:=Vector2(stage_width/2.0+offset,stage_height/2.0-offset)
 		var radius:=Vector2.ONE*(diameter*0.5+0.5)
 		var low:=(start.min(finish)+origin-radius).floor()
 		var high:=(start.max(finish)+origin+radius).ceil()
@@ -124,12 +367,16 @@ func stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color) -> voi
 	if trace_enabled:
 		trace_events.append(["stroke", start.x, -start.y, finish.x, -finish.y, diameter, ink.r, ink.g, ink.b, ink.a])
 	if not headless:
-		pending.append([start + Vector2(stage_width/2.0,stage_height/2.0), finish + Vector2(stage_width/2.0,stage_height/2.0), diameter, ink])
+		pending.append([0, start + origin, finish + origin, diameter, ink, pending.size()])
 
-func stamp(actor: Sprite2D) -> void:
+func stamp(actor: Node2D) -> void:
 	if not actor.texture:
 		return
 	has_ink = true
+	if metrics_enabled:
+		metrics_commands += 1
+		metrics_stamps += 1
+	_invalidate_gpu_cache()
 	if cpu_ink:
 		Collision.prepare_actor(actor)
 		var snapshot:=StampSnapshot.new()
@@ -138,58 +385,496 @@ func stamp(actor: Sprite2D) -> void:
 	if trace_enabled:
 		trace_events.append(["stamp", actor.name, actor.position.x, actor.position.y])
 	if not headless:
-		# Freeze the costume, transform and material at invocation time.
-		var frozen := Sprite2D.new()
-		frozen.texture = actor.texture
-		frozen.transform = actor.transform
-		frozen.offset = actor.offset
-		frozen.centered = actor.centered
-		frozen.flip_h = actor.flip_h
-		frozen.flip_v = actor.flip_v
-		frozen.texture_filter = actor.texture_filter
-		if actor.material:
-			frozen.material = actor.material.duplicate()
-		pending.append(frozen)
+		var eff: Dictionary = actor.effects
+		var ghost_alpha := 1.0 - clampf(eff.ghost, 0.0, 100.0) / 100.0
+		if ghost_alpha <= 0.0:
+			return
+		var tex: Texture2D = actor.texture
+		var need_shader := has_non_ghost_effect(eff)
+		var shader_params: Array = []
+		if need_shader:
+			var logical_size := tex.get_size() / float(actor.outfits[actor.costume][3])
+			shader_params = [eff.color, eff.fisheye, eff.whirl, eff.pixelate, eff.mosaic, eff.brightness, eff.ghost, logical_size]
+		var sort_class := 1
+		if need_shader and (eff.fisheye != 0.0 or eff.whirl != 0.0 or eff.pixelate != 0.0 or eff.mosaic != 0.0):
+			sort_class = 2
+		var sort_key: int = tex.get_instance_id()
+		if sort_class == 1:
+			sort_key = sort_key ^ (int(eff.color * 10.0) << 1) ^ (int(eff.brightness * 10.0) << 9) ^ int(ghost_alpha * 1000.0)
+		pending.append([
+			1, tex, actor.transform, actor.offset, actor.centered,
+			actor.flip_h, actor.flip_v, ghost_alpha, shader_params,
+			sort_class, sort_key, pending.size()
+		])
+
+func _batch_reset() -> void:
+	b_pts.clear()
+	b_uvs.clear()
+	b_cols.clear()
+	b_idxs.clear()
+
+func _batch_stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color) -> void:
+	# Match the CPU oracle's expanded pen footprint. A single convex capsule
+	# keeps round caps without drawing overlapping endpoint circles, so alpha is
+	# blended once and the whole stroke remains one triangle-list submission.
+	var radius := diameter * 0.5 + 0.5
+	var base := b_pts.size()
+	if start.is_equal_approx(finish):
+		var use8 := diameter <= 4.0
+		radius = diameter * 0.5 + 0.5
+		var segs := DOT8_SEGMENTS if use8 else DOT_SEGMENTS
+		var c_tab := _dot8_cos if use8 else _dot_cos
+		var s_tab := _dot8_sin if use8 else _dot_sin
+		var v_end := base + segs
+		b_pts.resize(v_end)
+		b_uvs.resize(v_end)
+		b_cols.resize(v_end)
+		for i in segs:
+			b_pts[base + i] = start + Vector2(c_tab[i] * radius, s_tab[i] * radius)
+			b_uvs[base + i] = STROKE_UV
+			b_cols[base + i] = ink
+		var tri_count := segs - 2
+		var i_base := b_idxs.size()
+		b_idxs.resize(i_base + tri_count * 3)
+		for i in tri_count:
+			var k := i_base + i * 3
+			b_idxs[k] = base
+			b_idxs[k + 1] = base + i + 1
+			b_idxs[k + 2] = base + i + 2
+		return
+	var delta := finish - start
+	var angle := atan2(delta.y, delta.x)
+	var cap_segments := 6 if fast_pen else CAP_SEGMENTS
+	var perimeter := (cap_segments + 1) * 2
+	b_pts.resize(base + perimeter)
+	b_uvs.resize(base + perimeter)
+	b_cols.resize(base + perimeter)
+	# Walk around the back semicircle, then the front semicircle. The resulting
+	# perimeter is convex and can be triangulated from its first vertex.
+	for i in cap_segments + 1:
+		var back_angle := angle + PI * 0.5 + PI * float(i) / float(cap_segments)
+		var back := start + Vector2(cos(back_angle), sin(back_angle)) * radius
+		b_pts[base + i] = back
+		b_uvs[base + i] = STROKE_UV
+		b_cols[base + i] = ink
+		var front_angle := angle - PI * 0.5 + PI * float(i) / float(cap_segments)
+		var front := finish + Vector2(cos(front_angle), sin(front_angle)) * radius
+		b_pts[base + cap_segments + 1 + i] = front
+		b_uvs[base + cap_segments + 1 + i] = STROKE_UV
+		b_cols[base + cap_segments + 1 + i] = ink
+	var i_base2 := b_idxs.size()
+	var tri_count := perimeter - 2
+	b_idxs.resize(i_base2 + tri_count * 3)
+	for i in tri_count:
+		var k := i_base2 + i * 3
+		b_idxs[k] = base
+		b_idxs[k + 1] = base + i + 1
+		b_idxs[k + 2] = base + i + 2
+
+func _batch_quad(cmd: Array, uv_rect: Rect2, slot: int) -> void:
+	var tex: Texture2D = cmd[1]
+	var xf: Transform2D = cmd[2]
+	var off: Vector2 = cmd[3]
+	var centered: bool = cmd[4]
+	var flip_h: bool = cmd[5]
+	var flip_v: bool = cmd[6]
+	var tex_size := tex.get_size()
+	var pos := (-tex_size * 0.5 + off) if centered else off
+	var x0 := pos.x
+	var y0 := pos.y
+	var x1 := pos.x + tex_size.x
+	var y1 := pos.y + tex_size.y
+	var u0 := uv_rect.position.x
+	var v0 := uv_rect.position.y
+	var u1 := uv_rect.end.x
+	var v1 := uv_rect.end.y
+	if flip_h:
+		var tu := u0; u0 = u1; u1 = tu
+	if flip_v:
+		var tv := v0; v0 = v1; v1 = tv
+	var col := Color(float(slot) / 255.0, 0.0, 0.0, 1.0)
+	var base := b_pts.size()
+	b_pts.resize(base + 4)
+	b_uvs.resize(base + 4)
+	b_cols.resize(base + 4)
+	b_pts[base] = xf * Vector2(x0, y0)
+	b_pts[base + 1] = xf * Vector2(x1, y0)
+	b_pts[base + 2] = xf * Vector2(x1, y1)
+	b_pts[base + 3] = xf * Vector2(x0, y1)
+	b_uvs[base] = Vector2(u0, v0)
+	b_uvs[base + 1] = Vector2(u1, v0)
+	b_uvs[base + 2] = Vector2(u1, v1)
+	b_uvs[base + 3] = Vector2(u0, v1)
+	b_cols[base] = col
+	b_cols[base + 1] = col
+	b_cols[base + 2] = col
+	b_cols[base + 3] = col
+	var i_base := b_idxs.size()
+	b_idxs.resize(i_base + 6)
+	b_idxs[i_base] = base
+	b_idxs[i_base + 1] = base + 1
+	b_idxs[i_base + 2] = base + 2
+	b_idxs[i_base + 3] = base
+	b_idxs[i_base + 4] = base + 2
+	b_idxs[i_base + 5] = base + 3
+
+func _flush_batch(draw_order: int) -> int:
+	if b_idxs.is_empty():
+		return draw_order
+	if metrics_enabled:
+		metrics_batches += 1
+		metrics_vertices += b_pts.size()
+		metrics_indices += b_idxs.size()
+	var ci := _acquire_item(draw_order)
+	RenderingServer.canvas_item_set_material(ci, param_material.get_rid())
+	RenderingServer.canvas_item_add_triangle_array(
+		ci, b_idxs, b_pts, b_cols, b_uvs,
+		empty_bones, empty_weights, atlas_texture.get_rid()
+	)
+	_batch_reset()
+	return draw_order + 1
+
+func _emit_standalone_stamp(cmd: Array, draw_order: int) -> int:
+	if metrics_enabled:
+		metrics_standalone_stamps += 1
+	var tex: Texture2D = cmd[1]
+	var xf: Transform2D = cmd[2]
+	var off: Vector2 = cmd[3]
+	var centered: bool = cmd[4]
+	var flip_h: bool = cmd[5]
+	var flip_v: bool = cmd[6]
+	var ghost_alpha: float = cmd[7]
+	var params: Array = cmd[8]
+	var need_shader: bool = not params.is_empty()
+	var sci := _acquire_item(draw_order)
+	if need_shader:
+		var mat := _acquire_shader_material()
+		for u_idx in 7:
+			mat.set_shader_parameter(EFFECT_UNIFORMS[u_idx], params[u_idx])
+		mat.set_shader_parameter("logical_skin_size", params[7])
+		RenderingServer.canvas_item_set_material(sci, mat.get_rid())
+	var tex_size := tex.get_size()
+	var pos := (-tex_size * 0.5 + off) if centered else off
+	var rect := Rect2(pos, tex_size)
+	if flip_h:
+		rect.size.x = -rect.size.x
+	if flip_v:
+		rect.size.y = -rect.size.y
+	var color := Color.WHITE if need_shader else Color(1.0, 1.0, 1.0, ghost_alpha)
+	RenderingServer.canvas_item_add_set_transform(sci, xf)
+	RenderingServer.canvas_item_add_texture_rect(sci, rect, tex.get_rid(), false, color)
+	return draw_order + 1
+
+func _fast_pen_class(cmd: Array) -> int:
+	if cmd[0] == 0:
+		return 0
+	return int(cmd[9])
+
+func _fast_pen_less(a: Array, b: Array) -> bool:
+	# fast_pen deliberately trades strict painter order for fewer material and
+	# texture switches. Warp stamps stay in their own class because they already
+	# require standalone draw items. Equal keys return false to retain the
+	# original order as far as Array.sort_custom permits.
+	var ca := _fast_pen_class(a)
+	var cb := _fast_pen_class(b)
+	if ca != cb:
+		return ca < cb
+	if ca == 0:
+		return false
+	var ta: int = int(a[10]) if a[0] != 0 else 0
+	var tb: int = int(b[10]) if b[0] != 0 else 0
+	if ta != tb:
+		return ta < tb
+	var sa: int = int(a[11]) if a[0] != 0 else int(a[5])
+	var sb: int = int(b[11]) if b[0] != 0 else int(b[5])
+	return sa < sb
+
+func _build_draw_list() -> void:
+	if metrics_enabled:
+		metrics_started_usec = Time.get_ticks_usec()
+	_release_active_items()
+	if pending.is_empty():
+		_metrics_emit()
+		return
+	_ensure_batch_resources()
+	_batch_reset()
+	param_map.clear()
+	param_count = 0
+	atlas_full_this_frame = false
+	var draw_order := 0
+	# Keep the command stream in capture order. A Scratch pen stream is a
+	# painter's-order surface, and the project uses repeated stamps for the
+	# battle frame and overlays. Reordering those commands by texture can make
+	# the frame disappear or change its layering. fast_pen still uses the GPU
+	# atlas and shared triangle buffers below, so compatible adjacent commands
+	# are merged without changing visual order.
+	var commands: Array = pending
+	for cmd in commands:
+		if cmd[0] == 0:
+			_batch_stroke(cmd[1], cmd[2], cmd[3], cmd[4])
+		else:
+			var params: Array = cmd[8]
+			var is_warp: bool = not params.is_empty() and (
+				params[1] != 0.0 or params[2] != 0.0 or params[3] != 0.0 or params[4] != 0.0
+			)
+			if is_warp:
+				draw_order = _flush_batch(draw_order)
+				draw_order = _emit_standalone_stamp(cmd, draw_order)
+				continue
+			var uv_rect = _atlas_lookup(cmd[1])
+			if uv_rect == null:
+				draw_order = _flush_batch(draw_order)
+				draw_order = _emit_standalone_stamp(cmd, draw_order)
+				continue
+			var hue_shift: float = params[0] if not params.is_empty() else 0.0
+			var brightness: float = params[5] if not params.is_empty() else 0.0
+			var ghost_alpha: float = cmd[7]
+			var slot := _alloc_param_slot(hue_shift, brightness, ghost_alpha)
+			if slot < 0:
+				draw_order = _flush_batch(draw_order)
+				draw_order = _emit_standalone_stamp(cmd, draw_order)
+				continue
+			_batch_quad(cmd, uv_rect, slot)
+	draw_order = _flush_batch(draw_order)
+	if atlas_dirty:
+		atlas_texture.update(atlas_image)
+		atlas_dirty = false
+	if param_dirty:
+		param_texture.update(param_image)
+		param_dirty = false
+	pending.clear()
+	_metrics_emit()
+
+func _metrics_emit() -> void:
+	if not metrics_enabled:
+		return
+	metrics_submission += 1
+	var elapsed_usec := Time.get_ticks_usec() - metrics_started_usec
+	var parent := get_parent()
+	var frame_number := int(parent.get("frame")) if parent else -1
+	print("TW2GD_PEN_METRICS ", JSON.stringify({
+		"frame": frame_number,
+		"submission": metrics_submission,
+		"submit_us": elapsed_usec,
+		"frame_us": metrics_frame_us,
+		"frame_p95_us": _frame_percentile(0.95),
+		"frame_p99_us": _frame_percentile(0.99),
+		"frame_max_us": _frame_max(),
+		"commands": metrics_commands,
+		"strokes": metrics_strokes,
+		"stamps": metrics_stamps,
+		"batches": metrics_batches,
+		"vertices": metrics_vertices,
+		"indices": metrics_indices,
+		"atlas_misses": metrics_atlas_misses,
+		"standalone_stamps": metrics_standalone_stamps,
+		"gpu_readbacks": metrics_gpu_readbacks,
+		"approximate_color_sensing": _parent_flag("approximate_color_sensing"),
+		"fast_pen": fast_pen
+	}))
+	metrics_commands = 0
+	metrics_strokes = 0
+	metrics_stamps = 0
+	metrics_batches = 0
+	metrics_vertices = 0
+	metrics_indices = 0
+	metrics_atlas_misses = 0
+	metrics_standalone_stamps = 0
+	metrics_gpu_readbacks = 0
 
 func _process(_delta: float) -> void:
 	if headless or in_flight or (pending.is_empty() and not clear_pending):
 		return
 	surface.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE if clear_pending else SubViewport.CLEAR_MODE_NEVER
 	clear_pending = false
-	var batch: StrokeBatch = null
-	for command in pending:
-		if command is Sprite2D:
-			surface.add_child(command)
-			batch = null
-		else:
-			if not batch:
-				batch = StrokeBatch.new()
-				surface.add_child(batch)
-			batch.strokes.append(command)
-	pending.clear()
+	_build_draw_list()
 	in_flight = true
 	surface.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 func _complete_batch() -> void:
 	if not in_flight:
 		return
-	for child in surface.get_children():
-		surface.remove_child(child)
-		child.queue_free()
+	if fast_pen and _parent_flag("approximate_color_sensing") and surface:
+		_readback_gpu_image()
+	_release_active_items()
 	in_flight = false
 
-func _exit_tree() -> void:
-	for command in pending:
-		if command is Sprite2D:
-			command.free()
+func flush_gpu() -> void:
+	if headless or not surface:
+		return
+	if not pending.is_empty() or clear_pending or in_flight:
+		var vp_rid := surface.get_viewport_rid()
+		var root_rid := get_tree().root.get_viewport_rid()
+		RenderingServer.viewport_set_update_mode(root_rid, RenderingServer.VIEWPORT_UPDATE_DISABLED)
+		# Finish an already queued frame batch before replacing active_items so
+		# multi-tick physics frames never drop earlier strokes or stamps.
+		if in_flight and not clear_pending and not pending.is_empty():
+			RenderingServer.viewport_set_update_mode(vp_rid, RenderingServer.VIEWPORT_UPDATE_ONCE)
+			RenderingServer.force_draw(false)
+			_release_active_items()
+			in_flight = false
+		if not pending.is_empty() or clear_pending:
+			surface.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE if clear_pending else SubViewport.CLEAR_MODE_NEVER
+			clear_pending = false
+			_build_draw_list()
+		RenderingServer.viewport_set_update_mode(vp_rid, RenderingServer.VIEWPORT_UPDATE_ONCE)
+		RenderingServer.force_draw(false)
+		RenderingServer.viewport_set_update_mode(root_rid, RenderingServer.VIEWPORT_UPDATE_WHEN_VISIBLE)
+		_release_active_items()
+		in_flight = false
+		gpu_dirty = true
 
-# Maintain a CPU premultiplied silhouette only for programs that perform
-# color sensing. This avoids GPU readbacks in script evaluation.
+# Flush any pending Pen commands to the GPU immediately and cache the rendered
+# RGBA8 byte buffer for fast mid-frame touching_color() queries.
+func ensure_gpu_image() -> PackedByteArray:
+	if headless or not surface:
+		return PackedByteArray()
+	# fast_pen intentionally permits color sensing to observe the last completed
+	# readback. This avoids forcing a render-target flush from a hot script path.
+	if fast_pen and _parent_flag("approximate_color_sensing") and not gpu_data.is_empty():
+		return gpu_data
+	flush_gpu()
+	if gpu_dirty:
+		_readback_gpu_image()
+	return gpu_data
+
+func _readback_gpu_image() -> void:
+	if metrics_enabled:
+		metrics_gpu_readbacks += 1
+	gpu_image = surface.get_texture().get_image()
+	gpu_data = gpu_image.get_data() if gpu_image and not gpu_image.is_empty() else PackedByteArray()
+	gpu_dirty = false
+
+func _ensure_patch_vp() -> void:
+	if patch_vp:
+		return
+	patch_vp = SubViewport.new()
+	patch_vp.size = Vector2i(PATCH_SIZE, PATCH_SIZE)
+	patch_vp.transparent_bg = true
+	patch_vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_NEAREST
+	patch_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	patch_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+	add_child(patch_vp)
+	patch_root = Node2D.new()
+	patch_vp.add_child(patch_root)
+
+func _clear_patch_items() -> void:
+	for ci in patch_items:
+		RenderingServer.canvas_item_clear(ci)
+		RenderingServer.canvas_item_set_material(ci, RID())
+		RenderingServer.canvas_item_set_visible(ci, false)
+		item_pool.append(ci)
+	patch_items.clear()
+
+# Composite Pen + overlapping sprites (including giant SVGs and shader effects)
+# on the GPU inside a tiny 64x64 patch SubViewport, avoiding CPU downloads of
+# full-screen overlay textures like Dusttrust's 3937x2283 effect sprites.
+func render_scene_patch(own: Rect2, candidates: Array) -> PackedByteArray:
+	if headless or not surface:
+		return PackedByteArray()
+	var ox := floori(own.position.x)
+	var oy := floori(own.position.y)
+	var key: Array = [pen_rev, ox, oy, candidates.size()]
+	for i in range(candidates.size() - 1, -1, -1):
+		var other = candidates[i]
+		if other == null:
+			key.append(0)
+		else:
+			key.append(other.get_instance_id())
+			key.append(other.texture.get_instance_id() if other.texture else 0)
+			key.append(other.transform)
+			var vnode = other.sprite if ("sprite" in other and other.sprite != null) else other
+			key.append(vnode.self_modulate)
+			key.append(other.effects.hash())
+	if key == patch_cache_key and not patch_cache_data.is_empty():
+		return patch_cache_data
+	flush_gpu()
+	_ensure_patch_vp()
+	_clear_patch_items()
+	var shift := Transform2D(0.0, Vector2(-ox, -oy))
+	var order := 0
+	var bg_ci: RID = item_pool.pop_back() if not item_pool.is_empty() else RenderingServer.canvas_item_create()
+	RenderingServer.canvas_item_clear(bg_ci)
+	RenderingServer.canvas_item_set_material(bg_ci, RID())
+	RenderingServer.canvas_item_set_parent(bg_ci, patch_root.get_canvas_item())
+	RenderingServer.canvas_item_set_draw_index(bg_ci, order)
+	RenderingServer.canvas_item_set_visible(bg_ci, true)
+	RenderingServer.canvas_item_add_rect(bg_ci, Rect2(0, 0, PATCH_SIZE, PATCH_SIZE), Color.WHITE)
+	patch_items.append(bg_ci)
+	order += 1
+	# candidates is front-to-back; draw back-to-front on top of white backdrop.
+	for i in range(candidates.size() - 1, -1, -1):
+		var other = candidates[i]
+		var ci: RID = item_pool.pop_back() if not item_pool.is_empty() else RenderingServer.canvas_item_create()
+		RenderingServer.canvas_item_clear(ci)
+		RenderingServer.canvas_item_set_parent(ci, patch_root.get_canvas_item())
+		RenderingServer.canvas_item_set_draw_index(ci, order)
+		RenderingServer.canvas_item_set_visible(ci, true)
+		order += 1
+		if other == null:
+			RenderingServer.canvas_item_set_material(ci, premul_material.get_rid())
+			RenderingServer.canvas_item_add_set_transform(ci, shift)
+			RenderingServer.canvas_item_add_texture_rect(ci, Rect2(0, 0, stage_width, stage_height), surface.get_texture().get_rid(), false, Color.WHITE)
+		elif other.texture != null:
+			var visual_node = other.sprite if ("sprite" in other and other.sprite != null) else other
+			var mat_rid: RID = visual_node.material.get_rid() if visual_node.material is ShaderMaterial else RID()
+			RenderingServer.canvas_item_set_material(ci, mat_rid)
+			var tex: Texture2D = other.texture
+			var tex_size := tex.get_size()
+			var pos: Vector2 = (-tex_size * 0.5 + other.offset) if other.centered else other.offset
+			var rect := Rect2(pos, tex_size)
+			if other.flip_h:
+				rect.size.x = -rect.size.x
+			if other.flip_v:
+				rect.size.y = -rect.size.y
+			RenderingServer.canvas_item_add_set_transform(ci, shift * other.transform)
+			var tint: Color = visual_node.self_modulate if (not mat_rid.is_valid() or visual_node.material == other._shared_brightness_material()) else Color.WHITE
+			RenderingServer.canvas_item_add_texture_rect(ci, rect, tex.get_rid(), false, tint)
+		patch_items.append(ci)
+	var vp_rid := patch_vp.get_viewport_rid()
+	var root_rid := get_tree().root.get_viewport_rid()
+	RenderingServer.viewport_set_update_mode(root_rid, RenderingServer.VIEWPORT_UPDATE_DISABLED)
+	RenderingServer.viewport_set_update_mode(vp_rid, RenderingServer.VIEWPORT_UPDATE_ONCE)
+	RenderingServer.force_draw(false)
+	RenderingServer.viewport_set_update_mode(root_rid, RenderingServer.VIEWPORT_UPDATE_WHEN_VISIBLE)
+	var img := patch_vp.get_texture().get_image()
+	if img and not img.is_empty() and img.get_format() != Image.FORMAT_RGBA8:
+		img.convert(Image.FORMAT_RGBA8)
+	patch_cache_data = img.get_data() if img and not img.is_empty() else PackedByteArray()
+	patch_cache_origin = Vector2i(ox, oy)
+	patch_cache_key = key
+	_clear_patch_items()
+	return patch_cache_data
+
+func _exit_tree() -> void:
+	pending.clear()
+	_release_active_items()
+	_clear_patch_items()
+	for ci in item_pool:
+		RenderingServer.free_rid(ci)
+	item_pool.clear()
+	shader_pool.clear()
+	atlas_entries.clear()
+	param_map.clear()
+	param_material = null
+	premul_material = null
+	atlas_texture = null
+	atlas_image = null
+	param_texture = null
+	param_image = null
+	patch_cache_data = PackedByteArray()
+	patch_cache_key.clear()
+
+# Maintain a CPU premultiplied silhouette only in headless mode when color
+# sensing is active. Windowed runs use ensure_gpu_image() on the real GPU.
 func cpu_blend(x: int,y: int,src: Vector4i) -> void:
 	if src.w<=0:
 		return
+	if src.w==255:
+		cpu_ink.set_pixel(x,y,Color8(src.x,src.y,src.z,255))
+		return
 	var dest:=cpu_ink.get_pixel(x,y)
-	var left:=1-src.w/255.0
+	var left:=1.0-src.w/255.0
 	cpu_ink.set_pixel(x,y,Color8(Collision.byte(src.x+dest.r8*left),Collision.byte(src.y+dest.g8*left),Collision.byte(src.z+dest.b8*left),Collision.byte(src.w+dest.a8*left)))
 
 func queue_cpu(command: Variant, area: Rect2) -> void:
@@ -201,11 +886,6 @@ func queue_cpu(command: Variant, area: Rect2) -> void:
 			if not cpu_pending.has(key): cpu_pending[key]=[]
 			cpu_pending[key].append(command)
 
-# The pinned software WebGL reference rasterizer places the line quad on a
-# 1/16-pixel subpixel grid. For an axis-aligned quad, interpolate the
-# shader's original longitudinal/perpendicular coordinates over those
-# snapped bounds. This keeps the antialiasing geometry rather than
-# changing the color comparison tolerance.
 static func raster_edge(value: float) -> float:
 	return roundf(value * 16.0) / 16.0
 
@@ -249,13 +929,6 @@ func cpu_stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color, ti
 				var closest:=a+delta*clampf((point-a).dot(delta)/squared,0,1) if squared>0 else a
 				distance=point.distance_to(closest)
 			var alpha:=clampf(radius-distance,0,1)*ink.a
-			# Exact half-alpha on a pixel-centered one-pixel line is sensitive
-			# to the reference SwiftShader triangle interpolation. The
-			# observed forward axis-aligned strip preserves the tie on its
-			# first triangle, and under-rounds it on the other. Reverse
-			# horizontal and reverse vertical strips have different
-			# interpolation orientation. Keep this as a software-renderer
-			# compatibility rule, not a relaxed color threshold.
 			if diameter==1.0 and alpha>0 and alpha<1:
 				var preserve_tie:=false
 				if pixel_centered and distance<0.00001:
@@ -265,6 +938,8 @@ func cpu_stroke(start: Vector2, finish: Vector2, diameter: float, ink: Color, ti
 						preserve_tie=delta.y>0 or point.y<(a.y+b.y)*0.5
 				if not preserve_tie:
 					alpha=maxf(0,alpha-0.0000001)
+			if alpha<=0.0:
+				continue
 			cpu_blend(x,y,Vector4i(Collision.byte(ink.r*alpha*255),Collision.byte(ink.g*alpha*255),Collision.byte(ink.b*alpha*255),Collision.byte(alpha*255)))
 
 func cpu_stamp(actor, tile: Rect2i) -> void:
@@ -284,9 +959,17 @@ func flush_cpu_tile(key: Vector2i) -> void:
 	cpu_pending.erase(key)
 
 func cpu_sample(point: Vector2) -> Vector4i:
-	# Rendering is lazy, but a color query observes every preceding Pen
-	# operation (including the frozen costumes/coordinates of stamps).
-	if not cpu_ink or point.x<0 or point.x>stage_width or point.y<0 or point.y>stage_height:
+	if not cpu_ink:
+		if not headless and surface:
+			var data := ensure_gpu_image()
+			if data.is_empty() or point.x < 0 or point.x >= stage_width or point.y < 0 or point.y >= stage_height:
+				return Vector4i.ZERO
+			var px := clampi(floori(point.x * (stage_width - 1) / float(stage_width)), 0, stage_width - 1)
+			var py := clampi(floori(point.y * (stage_height - 1) / float(stage_height)), 0, stage_height - 1)
+			var idx := (py * stage_width + px) * 4
+			return Vector4i(data[idx], data[idx + 1], data[idx + 2], data[idx + 3])
+		return Vector4i.ZERO
+	if point.x<0 or point.x>stage_width or point.y<0 or point.y>stage_height:
 		return Vector4i.ZERO
 	var pixel:=Vector2i(clampi(floori(point.x*(stage_width-1)/float(stage_width)),0,stage_width-1),clampi(floori(point.y*(stage_height-1)/float(stage_height)),0,stage_height-1))
 	flush_cpu_tile(Vector2i(floori(pixel.x/float(CPU_TILE)),floori(pixel.y/float(CPU_TILE))))

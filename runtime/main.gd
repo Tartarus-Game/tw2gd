@@ -19,8 +19,16 @@ var answer := ""
 var actors: Array = []
 var pen
 var collision_pen_pixels := false
+var fast_collision := false
+var fast_pen := false
+var approximate_color_sensing := false
+var last_frame_us := 0
 
 func _ready() -> void:
+	if "--mute" in OS.get_cmdline_user_args():
+		var master_bus := AudioServer.get_bus_index("Master")
+		if master_bus >= 0:
+			AudioServer.set_bus_mute(master_bus, true)
 	initialize_rng()
 	initialize_input()
 	actors = get_children()
@@ -33,10 +41,14 @@ func _ready() -> void:
 	_observe()
 
 func _physics_process(_delta: float) -> void:
+	var frame_started_usec := Time.get_ticks_usec()
 	frame += 1
 	apply_replay_input()
 	tick.emit()
 	_observe()
+	last_frame_us = Time.get_ticks_usec() - frame_started_usec
+	if pen:
+		pen.record_frame_time(last_frame_us)
 
 func _observe() -> void:
 	refresh_monitors()
@@ -69,7 +81,7 @@ func mark_redraw(_force := false) -> void:
 
 func get_pen():
 	if not pen:
-		pen = preload("res://pen_canvas.gd").new()
+		pen = preload("res://compat/pen_canvas.gd").new()
 		pen.cpu_enabled = collision_pen_pixels
 		add_child(pen)
 	return pen
@@ -257,6 +269,7 @@ func random_unit() -> float:
 
 func initialize_input() -> void:
 	renderer_semantics=DisplayServer.get_name()!="headless" or "--render-semantics" in OS.get_cmdline_user_args()
+	fast_collision = DisplayServer.get_name() != "headless" and not ("--exact-collision" in OS.get_cmdline_user_args())
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--replay-input="):
 			replay_enabled=true

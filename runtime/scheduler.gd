@@ -1,4 +1,4 @@
-extends "res://main.gd"
+extends "res://compat/main.gd"
 
 # Scratch threads are scheduled explicitly. A pending script is not a Godot
 # signal subscriber on every physics frame; only the scheduler may resume it.
@@ -17,6 +17,9 @@ class ScriptThread extends RefCounted:
 var events = null
 var threads: Array = []
 var executable_actors: Array = []
+var _reversed_actors: Array = []
+var _reversed_dirty := true
+var _scene_cache: Dictionary = {}
 var current_thread: ScriptThread
 var redraw_requested := false
 var clone_count := 0
@@ -33,6 +36,7 @@ func _ready() -> void:
 	actors = get_children()
 	executable_actors = actors.duplicate()
 	executable_actors.sort_custom(func(a,b): return a.z_index<b.z_index)
+	_reversed_dirty = true
 	for actor in actors:
 		actor.initialize()
 	if events: events.connect_scheduler(self)
@@ -51,9 +55,11 @@ func _physics_process(_delta: float) -> void:
 	_observe()
 
 func _reverse_actors() -> Array:
-	var result := executable_actors.duplicate()
-	result.reverse()
-	return result
+	if _reversed_dirty:
+		_reversed_actors = executable_actors.duplicate()
+		_reversed_actors.reverse()
+		_reversed_dirty = false
+	return _reversed_actors
 
 func mark_redraw(force := false) -> void:
 	if force or renderer_semantics:
@@ -140,7 +146,13 @@ func run_frame() -> void:
 			for orphan in sweep:
 				if active(orphan):
 					cancel_thread(orphan)
-		threads = threads.filter(func(job): return active(job))
+		var write := 0
+		for read_idx in threads.size():
+			var job: ScriptThread = threads[read_idx]
+			if active(job):
+				threads[write] = job
+				write += 1
+		threads.resize(write)
 		rounds += 1
 		if not stepped or redraw_requested or Time.get_ticks_usec() - started >= 750000.0 / Engine.physics_ticks_per_second or rounds >= 10000:
 			break
@@ -202,7 +214,7 @@ func cancel_thread(job: ScriptThread) -> void:
 	job.waiting.clear()
 
 func stop_others(actor: Node, except: ScriptThread = null) -> void:
-	for job in threads.duplicate():
+	for job in threads:
 		if job.actor == actor and job != except:
 			cancel_thread(job)
 
@@ -253,8 +265,16 @@ func create_clone(requester: Node, target_name: String) -> void:
 				break
 	if source == null or source == actors[0]:
 		return
-	var copy = source.get_script().new()
-	copy.scratch_assets = source.scratch_assets
+	var copy: Node
+	if not source.scene_file_path.is_empty():
+		var packed: PackedScene = _scene_cache.get(source.scene_file_path)
+		if packed == null:
+			packed = load(source.scene_file_path) as PackedScene
+			_scene_cache[source.scene_file_path] = packed
+		copy = packed.instantiate()
+	else:
+		copy = source.get_script().new()
+		copy.scratch_assets = source.scratch_assets
 	add_child(copy)
 	actors.append(copy)
 	executable_actors.insert(executable_actors.find(source),copy)
@@ -287,6 +307,7 @@ func _sync_layers() -> void:
 		if actor != actors[0]:
 			actor.z_index = level
 			level += 1
+	_reversed_dirty = true
 
 func move_layer(actor, front: bool) -> void:
 	if actor == actors[0]:

@@ -6,16 +6,21 @@ extends RefCounted
 # Use round_value and *_deg to make the unusual Scratch rounding and angle
 # domains visible. Native Godot math is used where its semantics agree.
 
+const WHITESPACE := [0x00a0,0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,0x2005,
+	0x2006,0x2007,0x2008,0x2009,0x200a,0x2028,0x2029,0x202f,0x205f,0x3000,0xfeff]
+
 static func raw_number(value: Variant) -> float:
+	if value is float:
+		return value
+	if value is int:
+		return float(value)
 	if not value is String:
 		return NAN if is_same(value,null) else float(value)
 	var text: String = value.strip_edges()
 	# JS trim includes the non-ASCII whitespace used by comparison fixtures.
-	var whitespace := [0x00a0,0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,0x2005,
-		0x2006,0x2007,0x2008,0x2009,0x200a,0x2028,0x2029,0x202f,0x205f,0x3000,0xfeff]
-	while not text.is_empty() and whitespace.has(text.unicode_at(0)):
+	while not text.is_empty() and WHITESPACE.has(text.unicode_at(0)):
 		text = text.substr(1).strip_edges()
-	while not text.is_empty() and whitespace.has(text.unicode_at(text.length()-1)):
+	while not text.is_empty() and WHITESPACE.has(text.unicode_at(text.length()-1)):
 		text = text.substr(0,text.length()-1).strip_edges()
 	if text.is_empty():
 		return 0.0
@@ -139,24 +144,38 @@ static func cos_deg(value: float) -> float:
 	return round_value(cos(PI * value / 180.0) * 1.0e10) / 1.0e10
 
 static func add(a: Variant, b: Variant) -> float:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a + b
 	return number(a) + number(b)
 
 static func subtract(a: Variant, b: Variant) -> float:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a - b
 	return number(a) - number(b)
 
 static func multiply(a: Variant, b: Variant) -> float:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a * b
 	return number(a) * number(b)
 
 static func divide(a: Variant, b: Variant) -> float:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a / b
 	return number(a) / number(b)
 
 static func equal(a: Variant, b: Variant) -> bool:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a == b
 	return compare(a, b) == 0
 
 static func less(a: Variant, b: Variant) -> bool:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a < b
 	return compare(a, b) < 0
 
 static func greater(a: Variant, b: Variant) -> bool:
+	if a is float and b is float and not is_nan(a) and not is_nan(b):
+		return a > b
 	return compare(a, b) > 0
 
 static func compatible_operator(op: String, a: Variant, b: Variant) -> Variant:
